@@ -1,0 +1,1063 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Growler</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #1a1917;
+  --panel: #242321;
+  --panel-2: #2c2b28;
+  --line: #3d3c37;
+  --line-strong: #4d4b45;
+  --text: #f4efe7;
+  --muted: #a39e96;
+  --faint: #7c7872;
+  --accent: #c4a46a;
+  --accent-dim: #3a3328;
+  --bad: #c4452a;
+  --bad-dim: #3a2420;
+  --ok: #8f9a78;
+  --radius: 2px;
+  --sans: "Avenir Next", "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", "SF Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 var(--sans);
+}
+button, input, select {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+}
+button { cursor: pointer; }
+button:hover, button:focus-visible, input:focus-visible, select:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 52px;
+  padding: 0 18px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.mark {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.mark span { color: var(--accent); }
+#status {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ok);
+  border: 1px solid #3d4534;
+  background: #242820;
+  border-radius: 99px;
+  padding: 3px 8px;
+}
+header .spacer { flex: 1; }
+header button {
+  min-height: 30px;
+  padding: 0 12px;
+  background: transparent;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-size: 11px;
+  font-weight: 600;
+}
+header button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #1a1917;
+}
+main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--explorer, 380px);
+  grid-template-rows: minmax(0, 1fr) 6px var(--result, 280px);
+}
+main.types-off { --explorer: 0px; }
+section, aside {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  border-right: 1px solid var(--line);
+  background: var(--bg);
+}
+aside {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+aside .seek { margin: 0; padding: 14px 12px 8px; }
+#types { flex: 1; overflow: auto; padding: 0 8px 16px; }
+section { padding: 16px 18px 24px; }
+#builder { grid-column: 1; grid-row: 1; border-right: 0; }
+#explorer {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+  border-right: 0;
+  border-left: 1px solid var(--line);
+}
+main.types-off #explorer { display: none; }
+.rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 8px 10px 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+#schema {
+  flex: 0 1 38%;
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-bottom: 1px solid var(--line);
+}
+#detail { flex: 1; overflow: auto; padding: 14px 16px 20px; }
+.split {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  cursor: row-resize;
+  background: var(--line);
+}
+.split:hover, .split:focus-visible { background: var(--accent); outline: none; }
+#result {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  border-right: 0;
+  border-top: 0;
+  background: #201f1d;
+}
+header button.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.kicker {
+  margin: 0 0 8px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+h2 {
+  margin: 0 0 14px;
+  font-size: 22px;
+  font-weight: 560;
+  letter-spacing: -0.02em;
+}
+label.seek {
+  display: block;
+  margin: 0 0 14px;
+}
+label.seek span {
+  display: block;
+  margin: 0 0 6px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+label.field input[type="checkbox"] { width: auto; align-self: flex-start; }
+input[type="search"], input[type="text"], input[type="number"], select {
+  width: 100%;
+  min-height: 32px;
+  padding: 0 10px;
+  background: var(--panel);
+}
+.group { margin: 0 0 16px; }
+.group h3 {
+  margin: 0 0 4px;
+  padding: 0 8px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius);
+  padding: 6px 8px;
+  color: var(--muted);
+}
+.row:hover, .row.on { background: var(--panel-2); color: var(--text); }
+.row.on { box-shadow: inset 2px 0 0 var(--accent); }
+.kind {
+  width: 28px;
+  flex: 0 0 28px;
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.name { font-family: var(--mono); font-size: 13px; }
+.sig { color: var(--faint); font-family: var(--mono); font-size: 12px; }
+.typehead { margin: 0 0 16px; }
+.sheet {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+.sheet th {
+  text-align: left;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--faint);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-2);
+}
+.sheet td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+.sheet tr:last-child td { border-bottom: 0; }
+.sheet tr:hover td { background: #2a2926; }
+.badge {
+  display: inline-block;
+  margin-left: 6px;
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+  border: 1px solid var(--line-strong);
+  border-radius: 99px;
+  padding: 1px 6px;
+  vertical-align: 1px;
+}
+.badge.mutate { color: #e7b2a6; border-color: #6a3a30; background: var(--bad-dim); }
+.badge.key, .badge.batch { color: var(--accent); border-color: #5c4c30; background: var(--accent-dim); }
+button.link, button.ghost, button.icon {
+  background: transparent;
+  border-color: var(--line-strong);
+  min-height: 26px;
+  padding: 0 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+button.link { color: var(--accent); border: 0; padding: 0; min-height: 0; }
+button.icon { width: 26px; padding: 0; color: var(--faint); }
+button.icon:hover { color: var(--bad); border-color: var(--bad); }
+.crumb {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin: 0 0 16px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.crumb button { background: transparent; border: 0; color: var(--accent); padding: 0; min-height: 0; }
+.crumb span { color: var(--faint); }
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 14px;
+  margin: 0 0 14px;
+}
+.card h3 {
+  margin: 0 0 12px;
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 500;
+}
+.fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 12px;
+}
+label.field { display: flex; flex-direction: column; gap: 5px; }
+label.field span, .hint {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.hint { margin: 8px 0 0; letter-spacing: 0.04em; text-transform: none; font-size: 12px; }
+.picks { display: flex; flex-direction: column; }
+.pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--text);
+}
+.pick input { width: auto; margin: 0; }
+.nest {
+  margin: 0 0 10px 11px;
+  padding: 8px 0 4px 14px;
+  border-left: 1px solid var(--line-strong);
+}
+button.scalars {
+  align-self: flex-start;
+  margin: 0 0 8px;
+  background: transparent;
+  min-height: 26px;
+  padding: 0 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.tree { list-style: none; margin: 0; padding: 0; }
+.tree .tree { margin: 4px 0 8px 14px; padding-left: 12px; border-left: 1px solid var(--line-strong); }
+.node {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+}
+.node.on { background: var(--panel); border-color: var(--line); }
+.node .open {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  min-height: 0;
+  font-family: var(--mono);
+  color: var(--text);
+}
+.node.on .open { color: var(--accent); }
+.node .grow { flex: 1; }
+.empty { color: var(--faint); margin: 8px 0 0; }
+.obj { display: flex; flex-direction: column; gap: 2px; }
+.pair { display: flex; gap: 8px; align-items: baseline; }
+.branch > :not(.k) { margin-left: 8px; }
+.k {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--accent);
+}
+.value, .error {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 10px 12px;
+  margin: 0 0 8px;
+}
+.error { background: var(--bad-dim); border-color: #6a3a30; }
+.error strong {
+  display: block;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #e7b2a6;
+  margin: 0 0 4px;
+}
+pre, .raw {
+  white-space: pre-wrap;
+  overflow: auto;
+  margin: 8px 0 0;
+  font: 12px/1.5 var(--mono);
+  color: var(--muted);
+}
+details summary {
+  cursor: pointer;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+@media (max-width: 800px) {
+  main {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr) minmax(180px, 36%) 6px var(--result, 200px);
+  }
+  #builder, #explorer, .split, #result { grid-column: 1; }
+  #builder { grid-row: 1; }
+  #explorer { grid-row: 2; border-left: 0; border-top: 1px solid var(--line); }
+  .split { grid-row: 3; }
+  #result { grid-row: 4; }
+  main.types-off { grid-template-rows: minmax(0, 1fr) 6px var(--result, 200px); }
+  main.types-off .split { grid-row: 2; }
+  main.types-off #result { grid-row: 3; }
+}
+</style>
+<header>
+  <div class="mark">[ <span>growler</span> ]</div>
+  <span id="status">loading schema</span>
+  <span class="spacer"></span>
+  <label class="seek">Key <input id="api-key" type="text" value="example" autocomplete="off"></label>
+  <button id="types-toggle" type="button" class="on" aria-pressed="true">Types</button>
+  <button id="reload" type="button">Reload</button>
+  <button id="send" class="primary" type="button">Send</button>
+</header>
+<main>
+  <section id="builder" aria-label="Request">
+    <p class="kicker">Request</p>
+    <div id="build"></div>
+    <details>
+      <summary>Wire JSON</summary>
+      <pre id="wire"></pre>
+    </details>
+  </section>
+  <aside id="explorer" aria-label="Types">
+    <div class="rail-head">
+      <span>Types</span>
+      <button id="hide-types" type="button" class="icon" aria-label="Hide types">×</button>
+    </div>
+    <div id="schema">
+      <label class="seek"><span>Schema</span><input id="q" type="search" placeholder="Filter types"></label>
+      <div id="types"></div>
+    </div>
+    <div id="detail"></div>
+  </aside>
+  <div id="split" class="split" role="separator" aria-orientation="horizontal" tabindex="0"></div>
+  <section id="result" aria-label="Response">
+    <p class="kicker">Response</p>
+    <div id="out"></div>
+  </section>
+</main>
+<script type="module">
+import { Cbor } from "/playground-client.js"
+const cbor = new Cbor()
+const endpoint = __ENDPOINT__;
+const state = { types: new Map(), root: null, focus: [], nodes: [], seq: 1, idem: null, open: "$root" };
+
+function uid() { state.seq += 1; return "n" + state.seq; }
+
+function stripComment(line) {
+  let out = "";
+  let quote = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"' && line[i - 1] !== "\\") quote = !quote;
+    if (ch === "#" && !quote) break;
+    out += ch;
+  }
+  return out;
+}
+
+function parseType(text) {
+  let raw = text.trim();
+  let optional = false;
+  if (raw.endsWith("?")) {
+    optional = true;
+    raw = raw.slice(0, -1);
+  }
+  const list = raw.match(/^list<(.+)>$/);
+  return { name: list ? list[1] : raw, list: Boolean(list), optional };
+}
+
+function splitTypeAnns(text) {
+  const at = text.search(/\s@/);
+  if (at < 0) return { type: parseType(text), anns: [] };
+  return { type: parseType(text.slice(0, at)), anns: text.slice(at).trim().split(/\s+/) };
+}
+
+function splitTop(text, sep) {
+  const out = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of text) {
+    if (ch === "<") depth += 1;
+    else if (ch === ">") depth -= 1;
+    else if (ch === sep && depth === 0) {
+      if (cur.trim()) out.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+function parseArg(text) {
+  const eq = text.indexOf("=");
+  const left = eq < 0 ? text : text.slice(0, eq);
+  const colon = left.indexOf(":");
+  const typed = splitTypeAnns(left.slice(colon + 1));
+  return {
+    name: left.slice(0, colon).trim(),
+    type: typed.type,
+    anns: typed.anns,
+    def: eq < 0 ? null : text.slice(eq + 1).trim(),
+  };
+}
+
+function parseMember(line, kind) {
+  const method = line.match(/^(\w+)\((.*)\)\s*->\s*(.+)$/);
+  if (method) {
+    const typed = splitTypeAnns(method[3]);
+    return {
+      kind: "method",
+      name: method[1],
+      args: method[2].trim() ? splitTop(method[2], ",").map(parseArg) : [],
+      type: typed.type,
+      anns: typed.anns,
+    };
+  }
+  if (kind === "enum") {
+    const variant = line.match(/^(\w+)(?:\s*\{(.*)\})?$/);
+    const fields = variant[2] ? splitTop(variant[2], ",").map((field) => {
+      const colon = field.indexOf(":");
+      const typed = splitTypeAnns(field.slice(colon + 1));
+      return { name: field.slice(0, colon).trim(), type: typed.type, anns: typed.anns };
+    }) : [];
+    return { kind: "variant", name: variant[1], args: [], type: null, anns: [], fields };
+  }
+  const colon = line.indexOf(":");
+  const typed = splitTypeAnns(line.slice(colon + 1));
+  return { kind: "field", name: line.slice(0, colon).trim(), args: [], type: typed.type, anns: typed.anns };
+}
+
+function parseSchema(text) {
+  const lines = text.replace(/\r/g, "").split("\n").map(stripComment);
+  const types = new Map();
+  let root = { kind: "root", name: "$root", members: [] };
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i].trim();
+    i += 1;
+    if (!line) continue;
+    const scalar = line.match(/^scalar\s+(\w+)\s*=\s*(\w+)/);
+    if (scalar) {
+      types.set(scalar[1], { kind: "scalar", name: scalar[1], builtin: scalar[2], members: [] });
+      continue;
+    }
+    const head = line.match(/^(enum|struct|object)\s+(\w+)\s*\{$/) || (line === "$root {" ? ["$root {", "root", "$root"] : null);
+    if (!head) continue;
+    const kind = head[1] === "root" ? "root" : head[1];
+    const name = head[2];
+    const body = [];
+    while (i < lines.length && lines[i].trim() !== "}") {
+      if (lines[i].trim()) body.push(lines[i].trim());
+      i += 1;
+    }
+    i += 1;
+    const decl = { kind, name, members: body.map((row) => parseMember(row, kind)) };
+    if (kind === "root") root = decl;
+    else types.set(name, decl);
+  }
+  return { types, root };
+}
+
+function ann(member, name) {
+  return (member.anns || []).some((item) => item === name || item.startsWith(name + "("));
+}
+
+function bound(member) {
+  const hit = (member.anns || []).find((item) => item.startsWith("@bounded("));
+  return hit ? hit.slice(9, -1) : null;
+}
+
+function typeText(type) {
+  if (!type) return "";
+  const name = type.list ? "list<" + type.name + ">" : type.name;
+  return type.optional ? name + "?" : name;
+}
+
+function lookup(name) {
+  if (name === "$root") return state.root;
+  return state.types.get(name) || null;
+}
+
+function leafKind(name) {
+  const ty = lookup(name);
+  if (!ty) return "scalar";
+  if (ty.kind === "scalar" || ty.builtin) return "scalar";
+  if (ty.kind === "enum" && !ty.members.some((member) => member.fields && member.fields.length)) return "enum";
+  return ty.kind;
+}
+
+function kindMark(kind) {
+  if (kind === "object") return "obj";
+  if (kind === "struct") return "str";
+  if (kind === "enum") return "en";
+  if (kind === "scalar") return "sc";
+  return "rt";
+}
+
+function listPage(member, raw) {
+  if (raw !== undefined && raw !== 0 && raw !== "0" && raw !== "") return raw;
+  const stated = (member.args || []).find((arg) => arg.name === "page");
+  if (stated && stated.def) return Number(stated.def);
+  const cap = bound(member);
+  return cap ? Number(cap) : raw;
+}
+
+function selfCheck() {
+  const parsed = parseSchema("enum Role {\n  guest\n  admin\n}\n\nobject Pet {\n  name: string\n  get(id: int) -> Pet @batch\n}\n\n$root {\n  pets() -> Pet\n}\n");
+  if (!parsed.types.get("Pet") || parsed.root.members[0].name !== "pets") throw new Error("schema parser failed");
+  if (listPage({ args: [], anns: ["@bounded(128)"] }, 0) !== 128) throw new Error("page 0");
+}
+
+function el(tag, attrs, children) {
+  const node = document.createElement(tag);
+  Object.entries(attrs || {}).forEach(([key, value]) => {
+    if (key === "class") node.className = value;
+    else if (key === "text") node.textContent = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (value != null) node.setAttribute(key, value);
+  });
+  (children || []).forEach((child) => node.append(child));
+  return node;
+}
+
+function badges(member) {
+  const out = [];
+  if (ann(member, "@mutate")) out.push(el("span", { class: "badge mutate", text: "write" }));
+  if (ann(member, "@batch")) out.push(el("span", { class: "badge batch", text: "batch" }));
+  if (ann(member, "@key")) out.push(el("span", { class: "badge key", text: "key" }));
+  const cap = bound(member);
+  if (cap) out.push(el("span", { class: "badge", text: "≤" + cap }));
+  return out;
+}
+
+function renderSchema() {
+  const q = document.getElementById("q").value.trim().toLowerCase();
+  const box = document.getElementById("types");
+  box.replaceChildren();
+  const groups = [
+    ["Root", [state.root].filter(Boolean)],
+    ["Objects", [...state.types.values()].filter((ty) => ty.kind === "object")],
+    ["Structs", [...state.types.values()].filter((ty) => ty.kind === "struct")],
+    ["Enums", [...state.types.values()].filter((ty) => ty.kind === "enum")],
+    ["Scalars", [...state.types.values()].filter((ty) => ty.kind === "scalar")],
+  ];
+  groups.forEach(([label, items]) => {
+    const shown = items.filter((ty) => !q || ty.name.toLowerCase().includes(q) || ty.members.some((member) => member.name.toLowerCase().includes(q)));
+    if (!shown.length) return;
+    const group = el("div", { class: "group" }, [el("h3", { text: label })]);
+    shown.forEach((ty) => {
+      group.append(el("button", {
+        class: "row" + (state.open === ty.name ? " on" : ""),
+        type: "button",
+        onclick: () => showType(ty),
+      }, [
+        el("span", { class: "kind", text: kindMark(ty.kind) }),
+        el("span", { class: "name", text: ty.name }),
+      ]));
+    });
+    box.append(group);
+  });
+}
+
+function showType(ty) {
+  state.open = ty.name;
+  renderSchema();
+  const box = document.getElementById("detail");
+  const head = el("div", { class: "typehead" }, [
+    el("p", { class: "kicker", text: ty.kind }),
+    el("h2", { text: ty.name }),
+  ]);
+  if (!ty.members.length) {
+    box.replaceChildren(head, el("p", { class: "empty", text: ty.builtin || "No members" }));
+    return;
+  }
+  const table = el("table", { class: "sheet" });
+  table.append(el("thead", {}, [el("tr", {}, [el("th", { text: "Member" }), el("th", { text: "Type" }), el("th", { text: "" })])]));
+  const body = el("tbody");
+  ty.members.forEach((member) => {
+    const title = el("td", {}, [el("span", { class: "name", text: member.name })].concat(badges(member)));
+    const typeCell = el("td");
+    if (member.kind === "method") typeCell.append(el("span", { class: "sig", text: "(" + member.args.map((arg) => arg.name).join(", ") + ") → " }));
+    if (member.type) {
+      typeCell.append(el("button", {
+        class: "link",
+        type: "button",
+        text: typeText(member.type),
+        onclick: () => { const next = lookup(member.type.name); if (next) showType(next); },
+      }));
+    }
+    const picked = selectionList(ty);
+    const box = el("input", { type: "checkbox", "aria-label": "Include " + member.name });
+    if (!picked) box.disabled = true;
+    else box.checked = picked.some((node) => node.name === member.name);
+    box.addEventListener("change", () => {
+      const target = selectionList(ty);
+      if (!target) return;
+      toggleIn(target, member, box.checked);
+      renderBuilder();
+      showType(ty);
+    });
+    body.append(el("tr", {}, [title, typeCell, el("td", {}, [box])]));
+  });
+  table.append(body);
+  box.replaceChildren(head, table);
+}
+
+function focusNode() {
+  let nodes = state.nodes;
+  let node = null;
+  for (const id of state.focus) {
+    node = nodes.find((item) => item.id === id);
+    if (!node) return null;
+    nodes = node.fields;
+  }
+  return node;
+}
+
+function parentList() {
+  if (!state.focus.length) return state.nodes;
+  const parent = focusNode();
+  return parent ? parent.fields : state.nodes;
+}
+
+function makeNode(member) {
+  const node = {
+    id: uid(),
+    name: member.name,
+    member,
+    args: {},
+    fields: [],
+    whole: member.kind !== "method" && (!member.type || leafKind(member.type.name) !== "object"),
+    at: "",
+    sliceStart: "",
+    sliceEnd: "",
+  };
+  member.args.forEach((arg) => { node.args[arg.name] = arg.name === "page" ? String(listPage(member, "") || "") : ""; });
+  return node;
+}
+
+function toggleIn(list, member, on) {
+  const index = list.findIndex((node) => node.name === member.name);
+  if (on && index < 0) list.push(makeNode(member));
+  if (!on && index >= 0) list.splice(index, 1);
+}
+
+function isLeafMember(member) {
+  if (member.kind === "method" || member.kind === "variant") return false;
+  if (!member.type) return true;
+  return leafKind(member.type.name) !== "object";
+}
+
+function selectionList(ty) {
+  if (!ty || ty.kind === "root" || ty.name === "$root") return state.nodes;
+  const matches = [];
+  function walk(nodes) {
+    nodes.forEach((node) => {
+      if (returnName(node) === ty.name) matches.push(node.fields);
+      walk(node.fields);
+    });
+  }
+  walk(state.nodes);
+  return matches[0] || null;
+}
+
+function returnName(node) {
+  if (!node.member.type) return null;
+  return node.member.type.name;
+}
+
+function coerce(value, type) {
+  if (value === "" || value == null) return undefined;
+  if (!type) return value;
+  if (type.name === "bool" || type.name === "boolean") return value === true || value === "true";
+  if (type.name === "int" || type.name === "float" || type.name === "timestamp") {
+    const num = Number(value);
+    return Number.isFinite(num) ? num : value;
+  }
+  if (type.list && type.name !== "struct") return String(value).split(",").map((item) => item.trim()).filter(Boolean);
+  return value;
+}
+
+function encodeNode(node) {
+  const type = node.member.type;
+  const map = {};
+  if (node.member.kind === "method") {
+    const args = {};
+    node.member.args.forEach((arg) => {
+      const raw = arg.name === "page" ? listPage(node.member, node.args[arg.name]) : node.args[arg.name];
+      const value = coerce(raw, arg.type);
+      if (value !== undefined) args[arg.name] = value;
+    });
+    if (Object.keys(args).length) map.$args = args;
+  }
+  if (type && type.list) {
+    if (node.at !== "") map.$at = Number(node.at);
+    else if (node.sliceStart !== "" || node.sliceEnd !== "") map.$slice = [Number(node.sliceStart || 0), Number(node.sliceEnd || 0)];
+  }
+  if (node.whole && node.fields.length === 0 && Object.keys(map).length === 0) return true;
+  node.fields.forEach((child) => { map[child.name] = encodeNode(child); });
+  if (Object.keys(map).length === 0) return true;
+  return map;
+}
+
+function requestBody() {
+  const root = {};
+  state.nodes.forEach((node) => { root[node.name] = encodeNode(node); });
+  const body = { v: 1, id: "play", $root: root };
+  if (state.nodes.some(hasMutate)) {
+    if (!state.idem) state.idem = "play-" + Math.random().toString(36).slice(2);
+    body.idempotency = state.idem;
+  }
+  return body;
+}
+
+function hasMutate(node) {
+  return ann(node.member, "@mutate") || node.fields.some(hasMutate);
+}
+
+function renderPicks(owner, list) {
+  const wrap = el("div", { class: "picks" });
+  const members = owner.members.filter((member) => member.kind !== "variant");
+  const leaves = members.filter(isLeafMember);
+  if (leaves.length > 1) {
+    wrap.append(el("button", {
+      class: "scalars",
+      type: "button",
+      text: "Scalars",
+      onclick: () => {
+        const allOn = leaves.every((member) => list.some((node) => node.name === member.name));
+        leaves.forEach((member) => toggleIn(list, member, !allOn));
+        renderBuilder();
+        const open = lookup(state.open);
+        if (open) showType(open);
+      },
+    }));
+  }
+  members.forEach((member) => {
+    const hit = list.find((node) => node.name === member.name);
+    const box = el("input", { type: "checkbox", "aria-label": "Include " + member.name });
+    box.checked = Boolean(hit);
+    box.addEventListener("change", () => {
+      toggleIn(list, member, box.checked);
+      renderBuilder();
+      const open = lookup(state.open);
+      if (open) showType(open);
+    });
+    wrap.append(el("label", { class: "pick" }, [
+      box,
+      el("span", { class: "name", text: member.name }),
+      el("span", { class: "sig", text: member.kind === "method" ? "(" + member.args.map((arg) => arg.name).join(", ") + ")" : typeText(member.type) }),
+    ].concat(badges(member))));
+    if (!hit) return;
+    const nest = el("div", { class: "nest" });
+    const form = argForm(hit);
+    if (form.querySelector("label")) nest.append(form);
+    const child = member.type ? lookup(member.type.name) : null;
+    if (child && child.members.length) nest.append(renderPicks(child, hit.fields));
+    if (nest.childElementCount) wrap.append(nest);
+  });
+  return wrap;
+}
+
+function renderBuilder() {
+  const box = document.getElementById("build");
+  box.replaceChildren();
+  if (!state.root) {
+    box.append(el("p", { class: "empty", text: "Schema not loaded." }));
+  } else {
+    box.append(el("p", { class: "hint", text: "Tick a call, then tick the fields under it. page is how many rows, not which page." }));
+    box.append(renderPicks(state.root, state.nodes));
+  }
+  document.getElementById("wire").textContent = JSON.stringify(requestBody(), null, 2);
+}
+
+function argForm(node) {
+  const card = el("div", { class: "card" }, [el("h3", { text: node.name })]);
+  const grid = el("div", { class: "fields" });
+  node.member.args.forEach((arg) => {
+    const ty = lookup(arg.type.name);
+    let input;
+    if (ty && ty.kind === "enum" && !arg.type.list) {
+      input = el("select", { onchange: (event) => { node.args[arg.name] = event.target.value; document.getElementById("wire").textContent = JSON.stringify(requestBody(), null, 2); } }, [el("option", { value: "", text: "Omit" })].concat(ty.members.map((variant) => el("option", { value: variant.name, text: variant.name }))));
+      input.value = node.args[arg.name] || "";
+    } else if (arg.type.name === "bool") {
+      input = el("input", { type: "checkbox", onchange: (event) => { node.args[arg.name] = event.target.checked ? "true" : ""; document.getElementById("wire").textContent = JSON.stringify(requestBody(), null, 2); } });
+      input.checked = node.args[arg.name] === "true";
+    } else {
+      input = el("input", {
+        type: arg.type.name === "int" || arg.type.name === "float" || arg.type.name === "timestamp" ? "number" : "text",
+        value: node.args[arg.name] || "",
+        placeholder: arg.def || (arg.type.list ? "a, b, c" : "optional"),
+        oninput: (event) => { node.args[arg.name] = event.target.value; document.getElementById("wire").textContent = JSON.stringify(requestBody(), null, 2); },
+      });
+    }
+    const label = arg.name === "page" ? "page · count" : arg.name + " · " + typeText(arg.type);
+    grid.append(el("label", { class: "field" }, [el("span", { text: label }), input]));
+  });
+  if (grid.childElementCount) card.append(grid);
+  if (node.member.type && node.member.type.list && !bound(node.member)) {
+    const slices = el("div", { class: "fields" });
+    slices.append(el("label", { class: "field" }, [el("span", { text: "Slice start" }), el("input", { type: "number", value: node.sliceStart, oninput: (event) => { node.sliceStart = event.target.value; document.getElementById("wire").textContent = JSON.stringify(requestBody(), null, 2); } })]));
+    slices.append(el("label", { class: "field" }, [el("span", { text: "Slice end" }), el("input", { type: "number", value: node.sliceEnd, oninput: (event) => { node.sliceEnd = event.target.value; document.getElementById("wire").textContent = JSON.stringify(requestBody(), null, 2); } })]));
+    card.append(slices, el("p", { class: "hint", text: "This list is unbounded. A slice is required." }));
+  }
+  if (node.member.type && !node.member.type.list && leafKind(node.member.type.name) === "struct") {
+    const box = el("input", { type: "checkbox", onchange: (event) => { node.whole = event.target.checked; document.getElementById("wire").textContent = JSON.stringify(requestBody(), null, 2); } });
+    box.checked = node.whole;
+    card.append(el("label", { class: "field" }, [el("span", { text: "Whole value" }), box]));
+  }
+  if (!card.querySelector("label")) return el("div");
+  return card;
+}
+
+function renderValue(value) {
+  if (value && typeof value === "object" && value.$error) {
+    return el("div", { class: "error" }, [
+      el("strong", { text: value.$error.code || "error" }),
+      el("div", { text: value.$error.message || "" }),
+    ]);
+  }
+  if (Array.isArray(value)) {
+    if (value.length && value.every((item) => item && typeof item === "object" && !Array.isArray(item) && !item.$error)) {
+      const keys = [...new Set(value.flatMap((item) => Object.keys(item)))];
+      const table = el("table", { class: "sheet" }, [el("thead", {}, [el("tr", {}, keys.map((key) => el("th", { text: key })))])]);
+      const body = el("tbody");
+      value.forEach((item) => body.append(el("tr", {}, keys.map((key) => el("td", {}, [renderValue(item[key])])))));
+      table.append(body);
+      return table;
+    }
+    return el("div", {}, value.map((item) => el("div", { class: "value" }, [renderValue(item)])));
+  }
+  if (value && typeof value === "object") {
+    return el("div", { class: "obj" }, Object.entries(value).map(([key, item]) => {
+      const nested = item && typeof item === "object";
+      if (nested) {
+        return el("div", { class: "branch" }, [
+          el("div", { class: "k", text: key }),
+          renderValue(item),
+        ]);
+      }
+      return el("div", { class: "pair" }, [
+        el("span", { class: "k", text: key }),
+        renderValue(item),
+      ]);
+    }));
+  }
+  return el("span", { text: value == null ? "null" : String(value) });
+}
+
+async function call(body) {
+  const status = document.getElementById("status");
+  status.textContent = "sending";
+  const key = document.getElementById("api-key").value.trim();
+  const headers = { "content-type": "application/cbor" };
+  if (key) headers["x-api-key"] = key;
+  const res = await fetch(endpoint, {
+    method: "POST",
+    credentials: "same-origin",
+    headers,
+    body: cbor.encode(body),
+  });
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  let decoded;
+  try { decoded = cbor.decode(bytes); } catch { decoded = null; }
+  const text = decoded ? JSON.stringify(decoded) : new TextDecoder().decode(bytes);
+  const out = document.getElementById("out");
+  out.replaceChildren();
+  if (!decoded) {
+    out.append(el("pre", { class: "raw", text: text }));
+    status.textContent = "HTTP " + res.status;
+    return decoded;
+  }
+  status.textContent = decoded.status || ("HTTP " + res.status);
+  out.append(renderValue(decoded.data != null ? decoded.data : decoded));
+  if (decoded.error) out.append(renderValue({ $error: decoded.error }));
+  out.append(el("details", {}, [el("summary", { text: "Raw" }), el("pre", { class: "raw", text: JSON.stringify(decoded, null, 2) })]));
+  return decoded;
+}
+
+async function loadSchema() {
+  document.getElementById("status").textContent = "loading";
+  const decoded = await call({ v: 1, id: "schema", $root: { __schema: true } });
+  const text = decoded && decoded.data && decoded.data.__schema;
+  if (typeof text !== "string") return;
+  const parsed = parseSchema(text);
+  state.types = parsed.types;
+  state.root = parsed.root;
+  showType(parsed.root);
+  document.getElementById("status").textContent = parsed.types.size + " types";
+}
+
+function toggleTypes(open) {
+  const main = document.querySelector("main");
+  const show = open == null ? main.classList.contains("types-off") : open;
+  main.classList.toggle("types-off", !show);
+  const button = document.getElementById("types-toggle");
+  button.classList.toggle("on", show);
+  button.setAttribute("aria-pressed", show ? "true" : "false");
+}
+document.getElementById("types-toggle").onclick = () => toggleTypes();
+document.getElementById("hide-types").onclick = () => toggleTypes(false);
+document.getElementById("split").addEventListener("keydown", (event) => {
+  if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+  event.preventDefault();
+  const main = document.querySelector("main");
+  const current = Number.parseInt(getComputedStyle(main).getPropertyValue("--result"), 10) || 280;
+  const next = event.key === "ArrowUp" ? current + 24 : current - 24;
+  main.style.setProperty("--result", Math.max(140, next) + "px");
+});
+document.getElementById("split").addEventListener("pointerdown", (event) => {
+  event.preventDefault();
+  const main = document.querySelector("main");
+  const move = (ev) => {
+    const rect = main.getBoundingClientRect();
+    const height = Math.min(Math.max(rect.bottom - ev.clientY, 140), rect.height - 180);
+    main.style.setProperty("--result", height + "px");
+  };
+  const up = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+});
+document.getElementById("q").addEventListener("input", renderSchema);
+document.getElementById("reload").onclick = () => loadSchema().catch((error) => {
+  document.getElementById("status").textContent = error.message;
+});
+document.getElementById("send").onclick = () => call(requestBody()).catch((error) => {
+  document.getElementById("status").textContent = error.message;
+});
+selfCheck();
+renderBuilder();
+loadSchema().catch((error) => { document.getElementById("status").textContent = error.message; });
+</script>

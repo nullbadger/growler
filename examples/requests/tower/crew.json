@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "id": "crew",
+  "$root": {
+    "flights": {
+      "get": {
+        "$args": { "id": 2 },
+        "ident": true,
+        "crew": {
+          "$slice": [0, 3],
+          "name": true,
+          "role": true,
+          "base": { "code": true }
+        }
+      }
+    }
+  }
+}

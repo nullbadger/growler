@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Growler flight board</title>
+  <style>
+    :root { color-scheme: light; font: 15px/1.45 system-ui, sans-serif; }
+    body { margin: 0; background: #eef2f4; color: #172026; }
+    header, main { max-width: 980px; margin: 0 auto; padding: 20px; }
+    header { display: flex; justify-content: space-between; gap: 24px; align-items: start; }
+    h1 { font-size: 22px; margin: 0 0 6px; }
+    h2 { font-size: 16px; margin: 0 0 6px; }
+    p { margin: 0 0 12px; }
+    section { background: #fff; border: 1px solid #d5dee3; border-radius: 8px; padding: 16px; margin: 0 0 16px; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; margin-bottom: 12px; }
+    label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #5d6b73; }
+    button, input, select { font: inherit; color: inherit; }
+    input, select { border: 1px solid #d5dee3; border-radius: 6px; padding: 6px 8px; background: #fff; }
+    button { background: #172026; color: #fff; border: 0; border-radius: 6px; padding: 8px 12px; cursor: pointer; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+    article { border: 1px solid #d5dee3; border-radius: 8px; padding: 12px; cursor: pointer; }
+    article.on { border-color: #172026; }
+    article strong { font-size: 16px; }
+    .muted { color: #5d6b73; }
+    .error { color: #8a2b2b; }
+    .tick { font-variant-numeric: tabular-nums; font-size: 22px; }
+    .live { text-align: right; max-width: 280px; }
+    .live p { margin: 4px 0 0; }
+    dl { margin: 0; }
+    dl div { display: grid; grid-template-columns: 180px 1fr; gap: 8px 16px; padding: 8px 0; border-top: 1px solid #e6ecef; }
+    dt { color: #5d6b73; }
+    dd { margin: 0; }
+    .hint { margin: 0; }
+    #tape { list-style: none; margin: 0; padding: 0; }
+    #tape li { padding: 6px 0; border-top: 1px solid #e6ecef; }
+    #tape li:first-child { border-top: 0; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Flight board</h1>
+      <p class="muted">The flights below came back in one request. The page names the fields it shows. Fields it does not name are not sent.</p>
+    </div>
+    <div class="live">
+      <div class="muted">Live counter</div>
+      <strong id="pulse" class="tick">…</strong>
+      <p class="muted">A small call left open. This number is replaced on each tick. The cards reload only when the desk data changes, because the board is too big to subscribe to.</p>
+    </div>
+  </header>
+  <main>
+    <section>
+      <h2>Tape</h2>
+      <p class="muted">A live log of every change. This open call asks only for the newest lines. Older lines stay on the server, because a live call has to stay small.</p>
+      <ol id="tape"><li class="muted">No changes yet.</li></ol>
+    </section>
+    <section>
+      <h2>Flights on the desk</h2>
+      <p>Each card is a different state of the same field. The page asked for every state. Only the active one comes back with data. Click a card for the crew and the log.</p>
+      <p id="fresh" class="muted">A background task will change a delay, the wind, or an altitude every few seconds. The cards reload when that happens.</p>
+      <div id="board" class="cards"></div>
+    </section>
+    <section>
+      <h2 id="detail-title">One flight</h2>
+      <p id="detail-lead" class="muted">This is a second request, for the flight you clicked. It asks for a window of the crew and two positions in the log, not the whole history.</p>
+      <div id="detail"></div>
+    </section>
+    <section>
+      <h2>Delay a flight</h2>
+      <p>A write is the same shape as a read. The answer is the flight after the change, not a separate success flag. Submitting the same delay again does not add the minutes a second time.</p>
+      <form id="delay" class="row">
+        <label>Flight
+          <select name="flight" id="delay-flight" required></select>
+        </label>
+        <label>Minutes
+          <input name="minutes" type="number" value="15" min="1" required>
+        </label>
+        <label>Note
+          <input name="note" value="flow control" required>
+        </label>
+        <button type="submit">Add delay</button>
+      </form>
+      <p id="delay-out" class="hint muted"></p>
+    </section>
+    <section>
+      <h2>Move a boarding flight to another gate</h2>
+      <p>Only a flight that is boarding can change gates, and the gate has to be at the departure airport. A New York gate on a San Francisco departure is refused. The other flights stay as they were.</p>
+      <form id="assign" class="row">
+        <label>Flight
+          <select name="flight" id="assign-flight" required></select>
+        </label>
+        <label>Gate
+          <select name="stand" id="assign-stand" required></select>
+        </label>
+        <button type="submit">Move</button>
+      </form>
+      <p id="assign-out" class="hint muted"></p>
+    </section>
+    <section>
+      <h2>Words on the wire</h2>
+      <p class="muted">The screen says flight number, status, gate, and minutes delayed. The schema says <code>ident</code>, <code>phase</code>, <code>stand</code>, and <code>slipped</code>. Same values.</p>
+      <p id="asked" class="muted"></p>
+    </section>
+  </main>
+  <script type="module">
+    import { Wire } from "/client.js"
+
+    const wire = new Wire({ url: "/growler", headers: { "x-api-key": __API_KEY__ } })
+    const boardEl = document.querySelector("#board")
+    const detailEl = document.querySelector("#detail")
+    let selected = 1
+    let flights = []
+    let stands = []
+
+    const phaseSelect = {
+      $on: {
+        scheduled: { departs: true },
+        boarding: { stand: { code: true, airport: { code: true, city: true } }, started: true },
+        airborne: { altitude: true, eta: true, position: true },
+        diverted: { to: { code: true, city: true, weather: true }, reason: true },
+        arrived: { actual: true },
+      },
+    }
+
+    function slot(value) {
+      if (value && value.$error) return value
+      return null
+    }
+
+    function when(value) {
+      const n = typeof value === "bigint" ? Number(value) : value
+      if (typeof n !== "number" || Number.isNaN(n)) return ""
+      return new Date(n).toLocaleString()
+    }
+
+    function city(airport) {
+      if (!airport || airport.$error) return "unknown airport"
+      return airport.city || airport.code || "unknown airport"
+    }
+
+    function route(flight) {
+      return city(flight.origin) + " to " + city(flight.destination)
+    }
+
+    function phaseSentence(phase) {
+      const err = slot(phase)
+      if (err) return "Status failed: " + err.$error.code
+      if (!phase) return "No status"
+      if (phase.scheduled) return "Scheduled to leave " + when(phase.scheduled.departs)
+      if (phase.boarding) {
+        const stand = phase.boarding.stand
+        const gate = stand?.code || "an unknown gate"
+        return "Boarding at gate " + gate + " in " + city(stand?.airport)
+      }
+      if (phase.airborne) {
+        const point = phase.airborne.position
+        return "In the air at " + phase.airborne.altitude + " ft, near " + point?.lat + ", " + point?.lon + ". Due " + when(phase.airborne.eta)
+      }
+      if (phase.diverted) {
+        const to = phase.diverted.to
+        const weather = to?.weather?.summary ? " Weather there: " + to.weather.summary + "." : ""
+        return "Diverted to " + city(to) + " because of " + phase.diverted.reason + "." + weather
+      }
+      if (phase.arrived) return "Arrived " + when(phase.arrived.actual)
+      return "Status did not match a known shape"
+    }
+
+    function delayText(minutes) {
+      const n = Number(minutes)
+      if (!n) return "On time"
+      return "Delayed " + n + " min"
+    }
+
+    function planeText(aircraft) {
+      const err = slot(aircraft)
+      if (err) return "Plane failed: " + err.$error.code
+      if (!aircraft) return "No plane"
+      const type = aircraft.type || {}
+      const home = aircraft.home?.city || aircraft.home?.code || "an unknown base"
+      return type.name + " aircraft " + aircraft.tail + ", " + type.seats + " seats, based in " + home
+    }
+
+    function weatherText(weather) {
+      const err = slot(weather)
+      if (err) return "Weather failed: " + err.$error.code
+      if (!weather) return "No weather"
+      return weather.summary + ", " + weather.windKt + " knot wind, clouds down to " + weather.ceilingFt + " ft"
+    }
+
+    function roleText(role) {
+      if (role === "firstOfficer") return "first officer"
+      if (role === "cabin") return "cabin crew"
+      return role || "unknown role"
+    }
+
+    function explain(value, fallback) {
+      const err = slot(value)
+      if (!err) return fallback
+      const code = err.$error.code
+      const message = err.$error.message
+      if (code === "forbidden") return "Hidden. The rest of this flight still loaded."
+      if (code === "not_found") return "Not found. A missing row is not a blank."
+      if (code === "out_of_range") return "That position does not exist. The other positions still loaded."
+      if (code === "conflict" && message === "arrived") return "This flight has already arrived, so a delay is refused."
+      if (code === "conflict" && message === "phase") return "Only a flight that is boarding can change gates."
+      if (code === "conflict" && message === "stand") return "That gate is at a different airport than the departure."
+      return code + (message ? ": " + message : "")
+    }
+
+    function option(select, value, label) {
+      const node = document.createElement("option")
+      node.value = String(value)
+      node.textContent = label
+      select.append(node)
+    }
+
+    function fillSelects() {
+      const delay = document.querySelector("#delay-flight")
+      const assign = document.querySelector("#assign-flight")
+      const gates = document.querySelector("#assign-stand")
+      const delayValue = delay.value
+      const assignValue = assign.value
+      const gateValue = gates.value
+      delay.replaceChildren()
+      assign.replaceChildren()
+      gates.replaceChildren()
+      for (const flight of flights) {
+        const label = flight.ident + " · " + route(flight)
+        option(delay, flight.id, label)
+        option(assign, flight.id, label + " · " + phaseSentence(flight.phase))
+      }
+      for (const stand of stands) {
+        if (stand?.$error) continue
+        const kind = stand.kind === "remote" ? "remote stand" : stand.kind
+        option(gates, stand.id, "Gate " + stand.code + " · " + kind + " in " + city(stand.airport))
+      }
+      if (delayValue) delay.value = delayValue
+      if (assignValue) assign.value = assignValue
+      if (gateValue) gates.value = gateValue
+      if (!gates.value && stands[1] && !stands[1].$error) gates.value = String(stands[1].id)
+    }
+
+    function renderBoard() {
+      boardEl.replaceChildren()
+      for (const flight of flights) {
+        const card = document.createElement("article")
+        if (flight.id === selected) card.classList.add("on")
+        const title = document.createElement("strong")
+        title.textContent = flight.ident + " · " + route(flight)
+        const status = document.createElement("div")
+        status.textContent = phaseSentence(flight.phase)
+        const plane = document.createElement("div")
+        plane.textContent = planeText(flight.aircraft)
+        const extra = document.createElement("div")
+        extra.className = "muted"
+        extra.textContent = weatherText(flight.origin?.weather) + " · " + flight.pax + " passengers · " + delayText(flight.slipped)
+        card.append(title, status, plane, extra)
+        card.tabIndex = 0
+        card.setAttribute("role", "button")
+        card.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault()
+            card.click()
+          }
+        })
+        card.addEventListener("click", async () => {
+          selected = flight.id
+          renderBoard()
+          await loadDetail()
+        })
+        boardEl.append(card)
+      }
+    }
+
+    function row(list, term, text) {
+      const wrap = document.createElement("div")
+      const dt = document.createElement("dt")
+      dt.textContent = term
+      const dd = document.createElement("dd")
+      dd.textContent = text
+      wrap.append(dt, dd)
+      list.append(wrap)
+    }
+
+    function renderDetail(flight) {
+      const current = flights.find((item) => item.id === selected)
+      document.querySelector("#detail-title").textContent = (flight.ident || "Flight") + " · " + (current ? route(current) : "detail")
+      detailEl.replaceChildren()
+      const list = document.createElement("dl")
+      const plan = flight.plan
+      row(list, "Flight plan", plan instanceof Uint8Array
+        ? plan.byteLength + " bytes. This is raw bytes, not a text string and not base64."
+        : explain(plan, "No plan"))
+      row(list, "Passenger names", explain(flight.manifest, "Loaded"))
+      const people = flight.crew || []
+      if (people.length === 0) {
+        row(list, "Crew", "No crew in the first four positions.")
+      }
+      people.forEach((person, index) => {
+        const err = slot(person)
+        const body = err
+          ? "Nobody in this position. Later positions stay where they are."
+          : person.name + ", " + roleText(person.role) + ", based in " + city(person.base) + ". " + (slot(person.certificate) ? "Medical certificate hidden. The name still loaded." : "Certificate loaded.")
+        row(list, index === 0 ? "Crew, first four positions" : "Position " + index, body)
+      })
+      const latest = flight.latest
+      row(list, "Newest log line", slot(latest)
+        ? explain(latest, "")
+        : (latest?.note || "No note") + (latest?.stand?.code ? " at gate " + latest.stand.code : ""))
+      row(list, "Log position 9", explain(flight.missing, flight.missing?.note || "Loaded"))
+      if (flight.note) row(list, "Note", String(flight.note))
+      detailEl.append(list)
+    }
+
+    async function loadBoard() {
+      const standCalls = [1, 2, 3, 4, 5].map((id) => wire.openCall(["stands", "get"], { id }).fetch({
+        id: true,
+        code: true,
+        kind: true,
+        airport: { code: true, city: true },
+      }))
+      const [open, types, ...loadedStands] = await Promise.all([
+        wire.openCall(["desk", "board"]).field("open").fetch({
+          id: true,
+          ident: true,
+          slipped: true,
+          pax: true,
+          phase: phaseSelect,
+          aircraft: { tail: true, type: true, home: { city: true, code: true } },
+          origin: { code: true, city: true, weather: true },
+          destination: { code: true, city: true },
+        }),
+        wire.openCall(["fleet", "types"]).fetch(true),
+        ...standCalls,
+      ])
+      flights = open || []
+      stands = loadedStands
+      if (!flights.some((flight) => flight.id === selected) && flights[0]) selected = flights[0].id
+      renderBoard()
+      fillSelects()
+      const typeNames = (types || []).map((card) => card.name + " (" + card.seats + " seats)").join(", ")
+      document.querySelector("#asked").textContent = "The cards, the plane types (" + typeNames + "), and the gate list were one request. Plane type and weather came back whole, because the page sent true instead of naming each field."
+    }
+
+    async function loadDetail() {
+      const flight = await wire.openCall(["flights", "get"], { id: selected }).fetch({
+        ident: true,
+        plan: true,
+        note: true,
+        manifest: true,
+        crew: { $slice: [0, 4], name: true, role: true, base: { city: true, code: true }, certificate: true },
+        latest: { $field: "movements", $at: 0, note: true, stand: { code: true } },
+        missing: { $field: "movements", $at: 9, note: true },
+      })
+      renderDetail(flight || {})
+    }
+
+    document.querySelector("#delay").addEventListener("submit", async (event) => {
+      event.preventDefault()
+      const data = new FormData(event.target)
+      const out = document.querySelector("#delay-out")
+      const flight = await wire.openCall(["desk", "fileDelay"], {
+        input: {
+          flightId: Number(data.get("flight")),
+          minutes: Number(data.get("minutes")),
+          note: data.get("note"),
+        },
+      }, { mutate: true }).fetch({ ident: true, slipped: true, note: true })
+      out.textContent = flight?.$error
+        ? explain(flight, "")
+        : flight.ident + " is now delayed " + flight.slipped + " min. Note: " + flight.note + ". Submitting this same delay again will not add the minutes twice."
+      await queueRefresh()
+    })
+
+    document.querySelector("#assign").addEventListener("submit", async (event) => {
+      event.preventDefault()
+      const data = new FormData(event.target)
+      const out = document.querySelector("#assign-out")
+      const flight = await wire.openCall(["desk", "assignStand"], {
+        flightId: Number(data.get("flight")),
+        standId: Number(data.get("stand")),
+      }, { mutate: true }).fetch({
+        ident: true,
+        phase: phaseSelect,
+      })
+      out.textContent = flight?.$error
+        ? explain(flight, "")
+        : flight.ident + " is now: " + phaseSentence(flight.phase)
+      await queueRefresh()
+    })
+
+    let refresh = Promise.resolve()
+    function queueRefresh() {
+      refresh = refresh.then(() => loadBoard()).then(() => loadDetail()).catch((error) => {
+        boardEl.textContent = error.message || String(error)
+      })
+      return refresh
+    }
+
+    let revision = null
+    function renderTape(lines) {
+      const list = document.querySelector("#tape")
+      list.replaceChildren()
+      if (!lines.length) {
+        const empty = document.createElement("li")
+        empty.className = "muted"
+        empty.textContent = "No changes yet."
+        list.append(empty)
+        return
+      }
+      for (const line of lines) {
+        const item = document.createElement("li")
+        item.textContent = line?.$error ? explain(line, "") : (line?.text || "")
+        list.append(item)
+      }
+    }
+
+    const tape = wire.open(["tape", "lines"], {}, { $slice: [0, 3], text: true })
+    ;(async () => {
+      try {
+        for await (const item of tape.snapshots) {
+          if (item?.status === "error") {
+            renderTape([{ text: item.error?.code + ": " + item.error?.message }])
+            return
+          }
+          renderTape(item?.data?.$root?.tape?.lines || [])
+        }
+      } catch (error) {
+        renderTape([{ text: error.message || String(error) }])
+      }
+    })()
+
+    const live = wire.open(["desk"], {}, { pulse: true, changed: true })
+    ;(async () => {
+      for await (const item of live.snapshots) {
+        const desk = item?.data?.$root?.desk
+        if (desk?.pulse != null) document.querySelector("#pulse").textContent = desk.pulse
+        if (desk?.changed == null || desk.changed === revision) continue
+        const first = revision == null
+        revision = desk.changed
+        if (first) continue
+        document.querySelector("#fresh").textContent = "The desk changed. The cards were loaded again."
+        await queueRefresh()
+      }
+    })()
+    try {
+      await loadBoard()
+      await loadDetail()
+    } catch (error) {
+      boardEl.textContent = error.message || String(error)
+    }
+  </script>
+</body>
+</html>

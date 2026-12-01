@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "id": "search",
+  "$root": {
+    "flights": {
+      "search": {
+        "$args": { "q": "UA" },
+        "ident": true
+      }
+    }
+  }
+}

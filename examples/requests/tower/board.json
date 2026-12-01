@@ -1,0 +1,34 @@
+{
+  "v": 1,
+  "id": "board",
+  "$root": {
+    "desk": {
+      "board": {
+        "now": true,
+        "open": {
+          "ident": true,
+          "slipped": true,
+          "pax": true,
+          "phase": {
+            "$on": {
+              "scheduled": { "departs": true },
+              "boarding": {
+                "stand": { "code": true, "airport": { "code": true } },
+                "started": true
+              },
+              "airborne": { "altitude": true, "eta": true, "position": true },
+              "diverted": {
+                "to": { "code": true, "city": true, "weather": true },
+                "reason": true
+              },
+              "arrived": { "actual": true }
+            }
+          },
+          "aircraft": { "tail": true, "type": true, "home": { "code": true } },
+          "origin": { "code": true, "weather": true },
+          "destination": { "code": true }
+        }
+      }
+    }
+  }
+}

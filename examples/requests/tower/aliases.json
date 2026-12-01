@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "id": "aliases",
+  "$root": {
+    "flights": {
+      "known": { "$field": "get", "$args": { "id": 1 }, "ident": true },
+      "missing": { "$field": "get", "$args": { "id": 99 }, "ident": true }
+    }
+  }
+}

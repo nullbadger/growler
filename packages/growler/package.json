@@ -1,0 +1,9 @@
+{
+  "name": "growler",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": "./src/client.js"
+  }
+}

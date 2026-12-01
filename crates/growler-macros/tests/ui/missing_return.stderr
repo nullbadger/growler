@@ -1,0 +1,5 @@
+error: growler method must have a return type
+ --> tests/ui/missing_return.rs:7:14
+  |
+7 |     async fn ping(&self) {}
+  |              ^^^^

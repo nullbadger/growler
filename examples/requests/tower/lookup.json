@@ -1,0 +1,28 @@
+{
+  "v": 1,
+  "id": "lookup",
+  "$root": {
+    "airports": {
+      "byCode": {
+        "$args": { "code": "DEN" },
+        "city": true,
+        "weather": true
+      }
+    },
+    "flights": {
+      "byIdent": {
+        "$args": { "ident": "UA500" },
+        "ident": true,
+        "phase": {
+          "$on": {
+            "diverted": { "to": { "code": true, "city": true }, "reason": true },
+            "scheduled": true,
+            "boarding": true,
+            "airborne": true,
+            "arrived": true
+          }
+        }
+      }
+    }
+  }
+}

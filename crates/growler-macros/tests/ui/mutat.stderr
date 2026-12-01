@@ -1,0 +1,5 @@
+error: unknown growl attribute
+ --> tests/ui/mutat.rs:7:13
+  |
+7 |     #[growl(mutat)]
+  |             ^^^^^

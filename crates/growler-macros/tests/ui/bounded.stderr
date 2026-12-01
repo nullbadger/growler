@@ -1,0 +1,5 @@
+error: expected `=`
+ --> tests/ui/bounded.rs:7:20
+  |
+7 |     #[growl(bounded)]
+  |                    ^

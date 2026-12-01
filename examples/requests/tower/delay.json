@@ -1,0 +1,26 @@
+{
+  "v": 1,
+  "id": "delay",
+  "idempotency": "delay-ua400",
+  "$root": {
+    "desk": {
+      "fileDelay": {
+        "$args": {
+          "input": { "flightId": 4, "minutes": 15, "note": "flow" }
+        },
+        "ident": true,
+        "slipped": true,
+        "note": true,
+        "phase": {
+          "$on": {
+            "scheduled": { "departs": true },
+            "boarding": true,
+            "airborne": true,
+            "diverted": true,
+            "arrived": true
+          }
+        }
+      }
+    }
+  }
+}

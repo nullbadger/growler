@@ -1,0 +1,29 @@
+{
+  "schema": "enum Color { red, listed { name: string } }\n$root { colors() -> list<Color> @bounded(4) }\n",
+  "cases": [
+    {
+      "name": "on-list",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "colors": {
+            "$on": { "listed": { "name": true } }
+          }
+        }
+      },
+      "slot": "$on is not legal on a list"
+    },
+    {
+      "name": "slice-ok",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "colors": { "$slice": [0, 2] }
+        }
+      },
+      "clean": true
+    }
+  ]
+}

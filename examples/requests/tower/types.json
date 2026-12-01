@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "id": "types",
+  "$root": {
+    "fleet": {
+      "types": true
+    }
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "v": 1,
+  "id": "flight",
+  "$root": {
+    "flights": {
+      "get": {
+        "$args": { "id": 1 },
+        "ident": true,
+        "plan": true,
+        "manifest": true,
+        "note": true,
+        "crew": {
+          "$slice": [0, 3],
+          "name": true,
+          "role": true,
+          "base": { "code": true },
+          "certificate": true
+        },
+        "latest": { "$field": "movements", "$at": 0, "note": true, "at": true },
+        "missing": { "$field": "movements", "$at": 9, "note": true }
+      }
+    }
+  }
+}

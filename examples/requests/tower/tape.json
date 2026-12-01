@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "id": "tape",
+  "live": true,
+  "$root": {
+    "tape": {
+      "lines": { "$slice": [0, 3], "text": true }
+    }
+  }
+}

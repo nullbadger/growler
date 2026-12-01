@@ -1,0 +1,13 @@
+/target
+/.release
+/node_modules
+/dist
+/generated
+.DS_Store
+*.swp
+.env
+.env.*
+!.env.example
+.idea
+.vscode
+*.orig

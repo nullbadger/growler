@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "id": "assign",
+  "idempotency": "stand-ua100",
+  "$root": {
+    "desk": {
+      "assignStand": {
+        "$args": { "flightId": 1, "standId": 2 },
+        "ident": true,
+        "phase": {
+          "$on": {
+            "boarding": { "stand": { "code": true } },
+            "scheduled": true,
+            "airborne": true,
+            "diverted": true,
+            "arrived": true
+          }
+        }
+      }
+    }
+  }
+}
