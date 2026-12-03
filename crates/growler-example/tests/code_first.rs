@@ -219,6 +219,39 @@ async fn live_posts_do_not_stall_a_unary_call() {
     assert!(board.contains("UA100"), "{board}");
 }
 
+#[tokio::test]
+async fn playground_uses_the_example_key() {
+    let server = Server::bind("127.0.0.1:0".parse().unwrap(), "tower-key".into())
+        .await
+        .unwrap();
+    let base = format!("http://{}", server.address());
+    let http = reqwest::Client::new();
+    let page = http
+        .get(format!("{base}/playground"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page.contains("value=\"tower-key\""));
+    assert!(page.contains("id=\"builder\""));
+    let client = http
+        .get(format!("{base}/playground-client.js"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(client.contains("export class Cbor"));
+    server.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_ends_an_open_live_post() {
     let server = Server::bind("127.0.0.1:0".parse().unwrap(), "example".into())

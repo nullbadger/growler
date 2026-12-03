@@ -431,7 +431,7 @@ details summary {
   <div class="mark">[ <span>growler</span> ]</div>
   <span id="status">loading schema</span>
   <span class="spacer"></span>
-  <label class="seek">Key <input id="api-key" type="text" value="example" autocomplete="off"></label>
+  <label class="seek">Key <input id="api-key" type="text" value="__API_KEY__" autocomplete="off"></label>
   <button id="types-toggle" type="button" class="on" aria-pressed="true">Types</button>
   <button id="reload" type="button">Reload</button>
   <button id="send" class="primary" type="button">Send</button>
@@ -907,7 +907,7 @@ function argForm(node) {
     const ty = lookup(arg.type.name);
     let input;
     if (ty && ty.kind === "enum" && !arg.type.list) {
-      input = el("select", { onchange: (event) => { node.args[arg.name] = event.target.value; document.getElementById("wire").textContent = JSON.stringify(requestBody(), null, 2); } }, [el("option", { value: "", text: "Omit" })].concat(ty.members.map((variant) => el("option", { value: variant.name, text: variant.name }))));
+      input = el("select", { onchange: (event) => { node.args[arg.name] = event.target.value; document.getElementById("wire").textContent = JSON.stringify(requestBody(), null, 2); } }, [el("option", { value: "", text: arg.type.optional || arg.def ? "Omit" : "Required" })].concat(ty.members.map((variant) => el("option", { value: variant.name, text: variant.name }))));
       input.value = node.args[arg.name] || "";
     } else if (arg.type.name === "bool") {
       input = el("input", { type: "checkbox", onchange: (event) => { node.args[arg.name] = event.target.checked ? "true" : ""; document.getElementById("wire").textContent = JSON.stringify(requestBody(), null, 2); } });
@@ -916,7 +916,7 @@ function argForm(node) {
       input = el("input", {
         type: arg.type.name === "int" || arg.type.name === "float" || arg.type.name === "timestamp" ? "number" : "text",
         value: node.args[arg.name] || "",
-        placeholder: arg.def || (arg.type.list ? "a, b, c" : "optional"),
+        placeholder: arg.def || (arg.type.list ? "a, b, c" : arg.type.optional ? "optional" : "required"),
         oninput: (event) => { node.args[arg.name] = event.target.value; document.getElementById("wire").textContent = JSON.stringify(requestBody(), null, 2); },
       });
     }

@@ -17,6 +17,7 @@
     button, input, select { font: inherit; color: inherit; }
     input, select { border: 1px solid #d5dee3; border-radius: 6px; padding: 6px 8px; background: #fff; }
     button { background: #172026; color: #fff; border: 0; border-radius: 6px; padding: 8px 12px; cursor: pointer; }
+    a { color: #172026; }
     .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
     article { border: 1px solid #d5dee3; border-radius: 8px; padding: 12px; cursor: pointer; }
     article.on { border-color: #172026; }
@@ -40,7 +41,7 @@
   <header>
     <div>
       <h1>Flight board</h1>
-      <p class="muted">The flights below came back in one request. The page names the fields it shows. Fields it does not name are not sent.</p>
+      <p class="muted">The flights below came back in one request. The page names the fields it shows. Fields it does not name are not sent. <a href="/playground">Open the playground</a> to walk the schema.</p>
     </div>
     <div class="live">
       <div class="muted">Live counter</div>

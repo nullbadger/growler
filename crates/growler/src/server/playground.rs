@@ -3,8 +3,22 @@
 use crate::wire::{ErrorBody, ErrorCode, Request, Response, WireError, WireValue};
 
 pub fn page(endpoint: &str) -> String {
+    page_with_key(endpoint, "example")
+}
+
+/// Same page as [`page`], with the key field filled for the embedder's authenticator.
+pub fn page_with_key(endpoint: &str, api_key: &str) -> String {
     let endpoint = serde_json::to_string(endpoint).unwrap_or_else(|_| "\"/growler\"".into());
-    include_str!("playground.html").replacen("__ENDPOINT__", &endpoint, 1)
+    include_str!("playground.html")
+        .replacen("__ENDPOINT__", &endpoint, 1)
+        .replacen("__API_KEY__", &html_attr(api_key), 1)
+}
+
+fn html_attr(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
 }
 
 pub fn request_from_json(bytes: &[u8]) -> Result<Request, WireError> {
@@ -98,7 +112,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::page;
+    use super::{page, page_with_key};
 
     #[test]
     fn page_embeds_endpoint_and_builder() {
@@ -106,6 +120,14 @@ mod tests {
         assert!(html.contains("\"/api/v1/growler\""));
         assert!(html.contains("id=\"schema\""));
         assert!(html.contains("id=\"builder\""));
+        assert!(html.contains("value=\"example\""));
         assert!(!html.contains("__ENDPOINT__"));
+        assert!(!html.contains("__API_KEY__"));
+    }
+
+    #[test]
+    fn page_with_key_escapes_the_attribute() {
+        let html = page_with_key("/growler", "a&b\"c");
+        assert!(html.contains("value=\"a&amp;b&quot;c\""));
     }
 }

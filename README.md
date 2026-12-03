@@ -98,7 +98,7 @@ const flight = await wire.openCall(["flights", "get"], { id: 1 }).fetch({
 cargo run -p growler-example
 ```
 
-Open http://127.0.0.1:7878. The page and `POST /growler` are the same process. The key is `example`.
+Open http://127.0.0.1:7878 for the flight board. The playground is http://127.0.0.1:7878/playground. Both use `POST /growler` on the same process. The key is `example`.
 
 `GROWLER_BIND` and `GROWLER_API_KEY` override the defaults `127.0.0.1:7878` and `example`. The bind must be loopback.
 

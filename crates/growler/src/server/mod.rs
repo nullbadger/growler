@@ -40,7 +40,10 @@ const LIVE_GLOBAL: u32 = 256;
 
 pub use auth::{Authenticate, Bearer, CookieOrigin};
 pub use crate::exec::{Budget, ErrorCode as ExecCode, ExecError, Identity as CallerIdentity};
-pub use playground::{page as playground_page, request_from_json, response_json};
+pub use playground::{
+    page as playground_page, page_with_key as playground_page_with_key, request_from_json,
+    response_json,
+};
 
 /// Runs one call. Async so a resolver can await a database.
 pub trait Execute: Send + Sync + 'static {

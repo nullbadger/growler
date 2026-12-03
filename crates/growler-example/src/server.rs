@@ -62,6 +62,7 @@ impl Server {
             }
         });
         let page_key = api_key.clone();
+        let playground_key = api_key.clone();
         let protocol = App::new(
             store.schema().clone(),
             Runner(store),
@@ -69,7 +70,15 @@ impl Server {
             notifier,
         );
         let stopped = protocol.stop_flag();
-        let router = growler::server::router_with(protocol, true)
+        let router = growler::server::router_with(protocol, false)
+            .route(
+                "/playground",
+                axum::routing::get(move || {
+                    let playground_key = playground_key.clone();
+                    async move { playground_page(&playground_key) }
+                }),
+            )
+            .route("/playground-client.js", axum::routing::get(client_js))
             .route("/client.js", axum::routing::get(client_js))
             .route(
                 "/",
@@ -104,6 +113,7 @@ impl Server {
     pub async fn serve(addr: SocketAddr, api_key: String) -> anyhow::Result<()> {
         let server = Self::bind(addr, api_key).await?;
         println!("listening http://{}", server.address());
+        println!("playground http://{}/playground", server.address());
         let _ = tokio::signal::ctrl_c().await;
         server.shutdown().await;
         Ok(())
@@ -155,6 +165,13 @@ impl growler::server::Authenticate for ApiKey {
             )),
         }
     }
+}
+
+fn playground_page(api_key: &str) -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        growler::server::playground_page_with_key("/growler", api_key),
+    )
 }
 
 fn tower_page(api_key: &str) -> impl IntoResponse {
