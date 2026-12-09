@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
-growler.workspace = true
+growler = { workspace = true, features = ["playground"] }
 tokio.workspace = true
 
 [dev-dependencies]

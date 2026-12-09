@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { Cbor, Wire } from "./src/client.js"
+import { Cbor, Wire } from "./client.js"
 
 const cbor = new Cbor()
 let captured = null
@@ -295,7 +295,7 @@ await assert.rejects(
   (error) => error.code === "too_large",
 )
 
-const corpus = JSON.parse(readFileSync(new URL("../../conformance/cbor.json", import.meta.url), "utf8"))
+const corpus = JSON.parse(readFileSync(new URL("../conformance/cbor.json", import.meta.url), "utf8"))
 for (const vector of corpus) {
   const bytes = unhex(vector.hex)
   if (vector.incomplete) {
@@ -325,7 +325,7 @@ for (const vector of corpus) {
     assert.equal(Object.getPrototypeOf(value), Object.prototype, vector.name)
   }
 }
-const selection = JSON.parse(readFileSync(new URL("../../conformance/selection.json", import.meta.url), "utf8"))
+const selection = JSON.parse(readFileSync(new URL("../conformance/selection.json", import.meta.url), "utf8"))
 assert.equal(typeof selection.schema, "string")
 assert.ok(selection.cases.length > 0)
 

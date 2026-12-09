@@ -2,6 +2,10 @@
 
 use crate::wire::{ErrorBody, ErrorCode, Request, Response, WireError, WireValue};
 
+pub fn client_js() -> &'static str {
+    include_str!("../../js/client.js")
+}
+
 pub fn page(endpoint: &str) -> String {
     page_with_key(endpoint, "example")
 }

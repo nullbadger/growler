@@ -1,10 +1,12 @@
 //! HTTP entry for the Growler protocol.
 //!
-//! This module serves `POST /growler` and, when mounted, the playground.
+//! This module serves `POST /growler`.
 //! It does not know an API key. An application supplies the schema, the
 //! execute function, the authenticator, and the notifier.
+//! The `playground` feature adds the schema explorer.
 
 mod auth;
+#[cfg(feature = "playground")]
 mod playground;
 
 use std::{
@@ -28,7 +30,6 @@ use axum::{
     body::Body,
     extract::{DefaultBodyLimit, State},
     http::{header, HeaderMap, StatusCode},
-    response::Html,
     routing::{get, post},
     Router,
 };
@@ -40,9 +41,10 @@ const LIVE_GLOBAL: u32 = 256;
 
 pub use crate::exec::{Budget, ErrorCode as ExecCode, ExecError, Identity as CallerIdentity};
 pub use auth::{Authenticate, Bearer, CookieOrigin};
+#[cfg(feature = "playground")]
 pub use playground::{
-    page as playground_page, page_with_key as playground_page_with_key, request_from_json,
-    response_json,
+    client_js as playground_client_js, page as playground_page,
+    page_with_key as playground_page_with_key, request_from_json, response_json,
 };
 
 /// Runs one call. Async so a resolver can await a database.
@@ -156,27 +158,19 @@ where
     A: Authenticate + 'static,
     N: Notify + 'static,
 {
-    router_with(app, false)
-}
-
-/// `playground` mounts `GET /playground`. It is off unless the embedder asks.
-pub fn router_with<F, A, N>(app: App<F, A, N>, playground: bool) -> Router
-where
-    F: Execute,
-    A: Authenticate + 'static,
-    N: Notify + 'static,
-{
-    let mut router = Router::new()
+    Router::new()
         .route("/growler", post(handle::<F, A, N>))
-        .route("/ready", get(ready::<F, A, N>));
-    if playground {
-        router = router
-            .route("/playground", get(playground_get))
-            .route("/playground-client.js", get(playground_client));
-    }
-    router
+        .route("/ready", get(ready::<F, A, N>))
         .layer(DefaultBodyLimit::disable())
         .with_state(Arc::new(app))
+}
+
+/// Mounts `GET /playground` and `GET /playground-client.js` on a router from [`router`].
+#[cfg(feature = "playground")]
+pub fn mount_playground(router: Router) -> Router {
+    router
+        .route("/playground", get(playground_get))
+        .route("/playground-client.js", get(playground_client))
 }
 
 pub async fn serve<F, A, N>(listen: Listen, app: App<F, A, N>) -> anyhow::Result<()>
@@ -253,14 +247,16 @@ where
     }
 }
 
-async fn playground_get() -> Html<String> {
-    Html(playground::page("/growler"))
+#[cfg(feature = "playground")]
+async fn playground_get() -> axum::response::Html<String> {
+    axum::response::Html(playground::page("/growler"))
 }
 
+#[cfg(feature = "playground")]
 async fn playground_client() -> ([(header::HeaderName, &'static str); 1], &'static str) {
     (
         [(header::CONTENT_TYPE, "text/javascript")],
-        include_str!("../../../../packages/growler/src/client.js"),
+        playground::client_js(),
     )
 }
 

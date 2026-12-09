@@ -1,4 +1,4 @@
-import { Wire } from "./src/client.js"
+import { Wire } from "./client.js"
 
 const url = process.env.GROWLER_URL
 if (!url) {

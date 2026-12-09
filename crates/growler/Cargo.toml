@@ -20,8 +20,9 @@ server = [
     "dep:serde_json",
     "dep:zstd",
 ]
+playground = ["server"]
 macros = ["exec", "dep:growler-macros"]
-full = ["server", "macros"]
+full = ["server", "macros", "playground"]
 
 [dependencies]
 anyhow = { workspace = true, optional = true }

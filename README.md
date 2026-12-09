@@ -7,7 +7,7 @@ JSON-shaped values. CBOR on the wire. Names, not field numbers. HTTP POST, one U
 Rust server. Runtime JavaScript client for the browser and Node. The client names fields with strings. It does not typecheck against the schema.
 
 ```js
-import { Wire } from "./packages/growler/src/client.js"
+import { Wire } from "./js/client.js"
 
 const wire = new Wire({ url: "http://127.0.0.1:7878/growler", headers: { "x-api-key": "example" } })
 const flight = wire.openCall(["flights", "get"], { id: 1 })
@@ -64,6 +64,7 @@ let schema = registered_schema(&Limits::new())?;
 | Feature | Provides |
 |---|---|
 | `server` (default) | HTTP transport; enables `exec` |
+| `playground` | Schema explorer; enables `server` |
 | `macros` (default) | `GrowlType`, `object`, `resolve`; enables `exec` |
 | `exec` | Selection executor and resolver support |
 | `full` | All features |
@@ -81,7 +82,7 @@ Registration is process-global. One binary has one schema.
 The package is private. It is not published, and it has no generated types.
 
 ```js
-import { Wire } from "./packages/growler/src/client.js"
+import { Wire } from "./js/client.js"
 
 const wire = new Wire({ url: "/growler", headers: { "x-api-key": "example" } })
 const flight = await wire.openCall(["flights", "get"], { id: 1 }).fetch({
@@ -106,7 +107,7 @@ Open http://127.0.0.1:7878 for the flight board. The playground is http://127.0.
 
 ```sh
 cargo test --workspace --all-features
-node packages/growler/call.test.mjs
+node js/call.test.mjs
 ```
 
 ## Release

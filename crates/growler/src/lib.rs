@@ -31,6 +31,7 @@
 //! # Features
 //!
 //! - `server` (default): HTTP transport through [`server`]; enables `exec`.
+//! - `playground`: schema explorer; enables `server`.
 //! - `macros` (default): [`GrowlType`], [`object`], and [`resolve`]; enables `exec`.
 //! - `exec`: selection execution and resolver support through [`exec`].
 //! - `full`: all of the above.

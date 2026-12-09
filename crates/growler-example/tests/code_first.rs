@@ -100,7 +100,7 @@ async fn code_first_tower_over_http() {
     }
 
     let node = Command::new("node")
-        .arg("packages/growler/call-tower.mjs")
+        .arg("js/call-tower.mjs")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .env("GROWLER_URL", format!("{url}/growler"))
         .output()

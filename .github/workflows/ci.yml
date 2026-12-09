@@ -31,4 +31,4 @@ jobs:
         with:
           node-version: 20
       - name: client
-        run: node packages/growler/call.test.mjs
+        run: node js/call.test.mjs

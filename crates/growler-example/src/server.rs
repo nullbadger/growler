@@ -70,7 +70,7 @@ impl Server {
             notifier,
         );
         let stopped = protocol.stop_flag();
-        let router = growler::server::router_with(protocol, false)
+        let router = growler::server::router(protocol)
             .route(
                 "/playground",
                 axum::routing::get(move || {
@@ -197,7 +197,7 @@ fn js_string(value: &str) -> String {
 async fn client_js() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript")],
-        include_str!("../../../packages/growler/src/client.js"),
+        growler::server::playground_client_js(),
     )
 }
 
