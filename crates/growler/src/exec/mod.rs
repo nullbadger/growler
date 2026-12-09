@@ -13,12 +13,12 @@ mod idempotency;
 mod live;
 mod registry;
 
+pub use crate::wire::ErrorCode;
 pub use auth::{AllowAll, Authorize, DenyFields};
 pub use call::{Budget, Ctx, FieldCall, Output, Parent, Window};
 pub use engine::{Engine, ExecConfig};
 pub use error::ExecError;
 pub use fill::{output_wire, Fill, FromWire, ToWire};
-pub use crate::wire::ErrorCode;
 pub use idempotency::{Claim, IdemKey, IdemLookup, Idempotency, MemoryIdempotency};
 pub use live::{LiveWait, MemoryNotifier, Notify, Subscription, Wait};
 #[doc(hidden)]

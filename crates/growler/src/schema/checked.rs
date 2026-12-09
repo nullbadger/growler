@@ -680,7 +680,9 @@ mod tests {
             $root { find(id: int) -> Book }
         "#;
         let schema = Schema::parse(source, &Limits::new()).unwrap();
-        let book = schema.lookup(&crate::schema::Name::parse("Book").unwrap()).unwrap();
+        let book = schema
+            .lookup(&crate::schema::Name::parse("Book").unwrap())
+            .unwrap();
         let id = schema
             .field(book, &crate::schema::Name::parse("id").unwrap())
             .unwrap();

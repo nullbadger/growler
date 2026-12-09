@@ -1,6 +1,6 @@
 use crate::schema::{
+    checked::Schema,
     model::{Literal, ResolvedType, TypeDef},
-    schema::Schema,
     Field,
 };
 

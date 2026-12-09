@@ -263,7 +263,10 @@ impl<'a> Encoder<'a> {
         Ok(writer.out)
     }
 
-    pub(crate) fn encode_response(&self, response: &crate::wire::Response) -> Result<Vec<u8>, WireError> {
+    pub(crate) fn encode_response(
+        &self,
+        response: &crate::wire::Response,
+    ) -> Result<Vec<u8>, WireError> {
         let mut writer = Writer::new(self.limits.response_bytes);
         writer.begin_map(response.encoded_len())?;
         writer.text_key("v")?;

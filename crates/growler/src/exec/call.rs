@@ -160,11 +160,15 @@ impl FieldCall {
             .collect()
     }
 
-    pub fn text_arg(&self, name: &str, default: Option<&str>) -> Result<String, crate::exec::ExecError> {
+    pub fn text_arg(
+        &self,
+        name: &str,
+        default: Option<&str>,
+    ) -> Result<String, crate::exec::ExecError> {
         match self.arg(name) {
-            None | Some(WireValue::Null) => default
-                .map(str::to_owned)
-                .ok_or_else(|| crate::exec::ExecError::new(crate::wire::ErrorCode::BadRequest, name)),
+            None | Some(WireValue::Null) => default.map(str::to_owned).ok_or_else(|| {
+                crate::exec::ExecError::new(crate::wire::ErrorCode::BadRequest, name)
+            }),
             Some(WireValue::Text(value)) => Ok(value.clone()),
             Some(_) => Err(crate::exec::ExecError::new(
                 crate::wire::ErrorCode::BadRequest,
@@ -190,11 +194,12 @@ impl FieldCall {
 
     pub fn int_arg(&self, name: &str, default: Option<i64>) -> Result<i64, crate::exec::ExecError> {
         match self.arg(name) {
-            None | Some(WireValue::Null) => default
-                .ok_or_else(|| crate::exec::ExecError::new(crate::wire::ErrorCode::BadRequest, name)),
-            Some(value) => value
-                .as_int()
-                .ok_or_else(|| crate::exec::ExecError::new(crate::wire::ErrorCode::BadRequest, name)),
+            None | Some(WireValue::Null) => default.ok_or_else(|| {
+                crate::exec::ExecError::new(crate::wire::ErrorCode::BadRequest, name)
+            }),
+            Some(value) => value.as_int().ok_or_else(|| {
+                crate::exec::ExecError::new(crate::wire::ErrorCode::BadRequest, name)
+            }),
         }
     }
 
@@ -205,17 +210,21 @@ impl FieldCall {
     ) -> Result<Option<i64>, crate::exec::ExecError> {
         match self.arg(name) {
             None | Some(WireValue::Null) => Ok(default),
-            Some(value) => value
-                .as_int()
-                .map(Some)
-                .ok_or_else(|| crate::exec::ExecError::new(crate::wire::ErrorCode::BadRequest, name)),
+            Some(value) => value.as_int().map(Some).ok_or_else(|| {
+                crate::exec::ExecError::new(crate::wire::ErrorCode::BadRequest, name)
+            }),
         }
     }
 
-    pub fn bool_arg(&self, name: &str, default: Option<bool>) -> Result<bool, crate::exec::ExecError> {
+    pub fn bool_arg(
+        &self,
+        name: &str,
+        default: Option<bool>,
+    ) -> Result<bool, crate::exec::ExecError> {
         match self.arg(name) {
-            None | Some(WireValue::Null) => default
-                .ok_or_else(|| crate::exec::ExecError::new(crate::wire::ErrorCode::BadRequest, name)),
+            None | Some(WireValue::Null) => default.ok_or_else(|| {
+                crate::exec::ExecError::new(crate::wire::ErrorCode::BadRequest, name)
+            }),
             Some(WireValue::Bool(value)) => Ok(*value),
             Some(_) => Err(crate::exec::ExecError::new(
                 crate::wire::ErrorCode::BadRequest,
@@ -224,10 +233,15 @@ impl FieldCall {
         }
     }
 
-    pub fn float_arg(&self, name: &str, default: Option<f64>) -> Result<f64, crate::exec::ExecError> {
+    pub fn float_arg(
+        &self,
+        name: &str,
+        default: Option<f64>,
+    ) -> Result<f64, crate::exec::ExecError> {
         match self.arg(name) {
-            None | Some(WireValue::Null) => default
-                .ok_or_else(|| crate::exec::ExecError::new(crate::wire::ErrorCode::BadRequest, name)),
+            None | Some(WireValue::Null) => default.ok_or_else(|| {
+                crate::exec::ExecError::new(crate::wire::ErrorCode::BadRequest, name)
+            }),
             Some(WireValue::Float(value)) => Ok(*value),
             Some(WireValue::Int(value)) => Ok(*value as f64),
             Some(_) => Err(crate::exec::ExecError::new(
@@ -263,9 +277,9 @@ impl FieldCall {
         items
             .iter()
             .map(|item| {
-                item.as_text()
-                    .map(str::to_owned)
-                    .ok_or_else(|| crate::exec::ExecError::new(crate::wire::ErrorCode::BadRequest, name))
+                item.as_text().map(str::to_owned).ok_or_else(|| {
+                    crate::exec::ExecError::new(crate::wire::ErrorCode::BadRequest, name)
+                })
             })
             .collect()
     }
@@ -291,9 +305,9 @@ impl FieldCall {
     pub fn wire_opt<T: FromWire>(&self, name: &str) -> Result<Option<T>, crate::exec::ExecError> {
         match self.arg(name) {
             None | Some(WireValue::Null) => Ok(None),
-            Some(value) => T::from_wire(value)
-                .map(Some)
-                .map_err(|()| crate::exec::ExecError::new(crate::wire::ErrorCode::BadRequest, name)),
+            Some(value) => T::from_wire(value).map(Some).map_err(|()| {
+                crate::exec::ExecError::new(crate::wire::ErrorCode::BadRequest, name)
+            }),
         }
     }
 
@@ -307,8 +321,9 @@ impl FieldCall {
         items
             .iter()
             .map(|item| {
-                T::from_wire(item)
-                    .map_err(|()| crate::exec::ExecError::new(crate::wire::ErrorCode::BadRequest, name))
+                T::from_wire(item).map_err(|()| {
+                    crate::exec::ExecError::new(crate::wire::ErrorCode::BadRequest, name)
+                })
             })
             .collect()
     }
