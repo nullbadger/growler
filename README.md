@@ -117,7 +117,7 @@ Maintainer pipeline. Not a user install. `neomake.conf` publishes the package, t
 neomake plan -r '^release:' -aversion=0.1.0 -adry=true | neomake x
 ```
 
-`dry=false` uploads `growler` to crates.io and creates the GitHub release. The version argument is what gets published. It is applied in a temporary archive, not committed. Features select the server, the executor, and the macros. Rust cannot put those macros in the library crate, so the release also uploads `growler-macros` for the `macros` feature. Do not add that crate. A retry skips a version already uploaded. The JavaScript package is not part of this pipeline.
+`dry=false` uploads `growler` to crates.io and creates the GitHub release. The version argument is what gets published. It is applied in a temporary archive, not committed. Features select the server, the executor, and the macros. Rust cannot put those macros in the library crate, so the release uploads `growler-macros` first, then `growler`. Do not add `growler-macros`. It must not depend on `growler`, or the upload cannot start. A retry skips a version already uploaded. The JavaScript package is not part of this pipeline.
 
 After that release, `cargo add growler` is the dependency. Until then, use the path dependency above.
 

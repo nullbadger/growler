@@ -466,7 +466,7 @@ crates/
 
 Applications depend on `growler`. That is the only package they add. Schema, wire, execution, and the HTTP server are modules of it. `server` and `macros` are default features. `exec` is the feature those enable. `growler-example` is a demo, not part of the protocol. The server module takes the checked schema, an execute function, an authenticator, and a notifier. It serves `POST /growler` and an optional playground, and it does not know an API key.
 
-Procedural macros cannot live in the library crate. The `macros` feature depends on `growler-macros`. That crate is an implementation detail. Do not add it. The release uploads it so `cargo add growler` can enable the feature.
+Procedural macros cannot live in the library crate. The `macros` feature depends on `growler-macros`. That crate is an implementation detail. Do not add it. The release uploads it first so `cargo add growler` can enable the feature. It must not depend on `growler`, including as a dev-dependency. Cargo resolves that dependency against the index, so the upload cannot start.
 
 Rust types and resolver impls define the API directly. `#[derive(GrowlType)]` and `#[object]` register metadata and dispatchers. `registered_schema(&limits)` validates the registered API at startup. Arguments are ordinary Rust parameters:
 

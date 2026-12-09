@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Code-first Growler schema macros"
+description = "Procedural macros for the growler crate. Do not add this crate."
 publish = false
 
 [lib]
@@ -16,6 +16,7 @@ proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full"] }
 
+# No dependency on growler, including dev-dependencies. growler depends on this
+# crate. Cargo resolves a reverse dependency against the index, so publish cannot start.
 [dev-dependencies]
-growler = { workspace = true, features = ["exec"] }
 trybuild = "1"
