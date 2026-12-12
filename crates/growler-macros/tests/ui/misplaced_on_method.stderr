@@ -1,0 +1,5 @@
+error: `key` does not go on a method, which takes: name, mutate, batch, bounded, field, skip
+ --> tests/ui/misplaced_on_method.rs:7:13
+  |
+7 |     #[growl(key)]
+  |             ^^^

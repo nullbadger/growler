@@ -1,0 +1,5 @@
+error: #[growl(key)] is for objects. Add #[growl(object)] to the struct
+ --> tests/ui/key_on_struct.rs:6:5
+  |
+6 |     id: i64,
+  |     ^^

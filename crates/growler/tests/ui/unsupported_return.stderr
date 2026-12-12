@@ -1,0 +1,39 @@
+error[E0277]: `HashMap<std::string::String, std::string::String>` has no Growler schema type
+  --> tests/ui/unsupported_return.rs:11:29
+   |
+11 |     async fn tags(&self) -> HashMap<String, String> {
+   |                             ^^^^^^^^^^^^^^^^^^^^^^^ not a Growler type
+   |
+   = help: the trait `SchemaType` is not implemented for `HashMap<std::string::String, std::string::String>`
+   = note: use bool, i64, f64, String, Vec<u8>, growler::exec::Timestamp, Option<T>, Vec<T>, or a type that derives `GrowlType`
+   = note: u8, u64, usize and isize are not accepted: a schema `int` is an i64
+   = help: the following other types implement trait `SchemaType`:
+             Option<T>
+             Result<T, E>
+             Root
+             Vec<T>
+             Vec<u8>
+             bool
+             f32
+             f64
+           and $N others
+
+error[E0277]: `HashMap<std::string::String, std::string::String>` cannot be returned from a Growler resolver
+ --> tests/ui/unsupported_return.rs:9:1
+  |
+9 | #[object(root)]
+  | ^^^^^^^^^^^^^^^ the trait `Fill` is not implemented for `HashMap<std::string::String, std::string::String>`
+  |
+  = note: return a Growler value, or a `Result` of one whose error converts into `exec::Error`
+  = help: the following other types implement trait `Fill`:
+            Option<T>
+            Root
+            Vec<Result<T, growler::exec::Error>>
+            Vec<T>
+            Vec<u8>
+            bool
+            f32
+            f64
+          and $N others
+  = note: required for `HashMap<std::string::String, std::string::String>` to implement `Resolved`
+  = note: this error originates in the attribute macro `object` (in Nightly builds, run with -Z macro-backtrace for more info)

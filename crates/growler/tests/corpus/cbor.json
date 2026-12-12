@@ -1,0 +1,23 @@
+[
+  {"name": "i64-min", "hex": "3b7fffffffffffffff", "int": "-9223372036854775808"},
+  {"name": "i64-max", "hex": "1b7fffffffffffffff", "int": "9223372036854775807"},
+  {"name": "overflow-length", "hex": "5bffffffffffffffff", "reject": true},
+  {"name": "truncated-text", "hex": "6361", "incomplete": true},
+  {"name": "bad-utf8", "hex": "61ff", "reject": true},
+  {"name": "float16", "hex": "f93c00", "reject": true},
+  {"name": "float32", "hex": "fa3f800000", "reject": true},
+  {"name": "float64", "hex": "fb3ff8000000000000", "float": 1.5},
+  {"name": "indefinite", "hex": "9f", "reject": true},
+  {"name": "tag", "hex": "c000", "reject": true},
+  {"name": "duplicate-key", "hex": "a2616101616102", "reject": true},
+  {"name": "non-text-key", "hex": "a10102", "reject": true},
+  {"name": "text", "hex": "6568656c6c6f", "text": "hello"},
+  {"name": "proto-key", "hex": "a1695f5f70726f746f5f5f01", "ownKey": "__proto__", "ownValue": 1},
+  {"name": "negative-one", "hex": "20", "int": "-1"},
+  {"name": "negative-two-byte", "hex": "3903e7", "int": "-1000"},
+  {"name": "u64-over-i64", "hex": "1b8000000000000000", "reject": true},
+  {"name": "negative-under-i64", "hex": "3b8000000000000000", "reject": true},
+  {"name": "reserved-info", "hex": "1c", "reject": true},
+  {"name": "simple-undefined", "hex": "f7", "reject": true},
+  {"name": "negative-zero", "hex": "fb8000000000000000", "float": -0.0}
+]

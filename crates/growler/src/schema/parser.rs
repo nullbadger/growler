@@ -1,5 +1,5 @@
 use crate::schema::{
-    error::{Location, SchemaError},
+    error::{Error, Location},
     model::Literal,
     name::Name,
 };
@@ -11,6 +11,14 @@ pub(crate) struct RawSchema {
 
 #[derive(Clone, Debug)]
 pub(crate) enum RawItem {
+    /// A declared type.
+    Type(RawType),
+    /// `$root { ... }`. It has no name and is not a type.
+    Root { methods: Vec<RawMember> },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum RawType {
     Scalar {
         name: Name,
         builtin: crate::schema::Builtin,
@@ -27,9 +35,17 @@ pub(crate) enum RawItem {
         name: Name,
         fields: Vec<RawMember>,
     },
-    Root {
-        methods: Vec<RawMember>,
-    },
+}
+
+impl RawType {
+    pub fn name(&self) -> &Name {
+        match self {
+            Self::Scalar { name, .. }
+            | Self::Enum { name, .. }
+            | Self::Struct { name, .. }
+            | Self::Object { name, .. } => name,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -41,9 +57,9 @@ pub(crate) struct RawVariant {
 #[derive(Clone, Debug)]
 pub(crate) struct RawMember {
     pub name: Name,
-    pub args: Vec<RawArg>,
+    /// The argument list of a method. `None` for a field.
+    pub args: Option<Vec<RawArg>>,
     pub ty: TypeExpr,
-    pub method: bool,
     pub batch: bool,
     pub mutate: bool,
     pub key: bool,
@@ -77,7 +93,7 @@ pub(crate) struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    pub(crate) fn parse(src: &'a str) -> Result<RawSchema, SchemaError> {
+    pub(crate) fn parse(src: &'a str) -> Result<RawSchema, Error> {
         let mut parser = Self {
             src,
             pos: 0,
@@ -87,7 +103,7 @@ impl<'a> Parser<'a> {
         parser.parse_schema()
     }
 
-    fn parse_schema(&mut self) -> Result<RawSchema, SchemaError> {
+    fn parse_schema(&mut self) -> Result<RawSchema, Error> {
         let mut items = Vec::new();
         self.skip();
         while !self.eof() {
@@ -100,23 +116,28 @@ impl<'a> Parser<'a> {
         Ok(RawSchema { items })
     }
 
-    fn parse_item(&mut self) -> Result<RawItem, SchemaError> {
+    fn parse_item(&mut self) -> Result<RawItem, Error> {
         self.skip();
         if self.consume('$') {
             return self.parse_root();
         }
         let keyword = self.ident()?;
-        match keyword.as_str() {
-            "scalar" => self.parse_scalar(),
-            "enum" => self.parse_enum(),
-            "struct" => self.parse_aggregate(AggregateKind::Struct),
-            "object" => self.parse_aggregate(AggregateKind::Object),
-            "service" => Err(self.err("there is no service kind; put entry functions on $root")),
-            other => Err(self.err(format!("expected type declaration, found `{other}`"))),
-        }
+        let ty = match keyword.as_str() {
+            "scalar" => self.parse_scalar()?,
+            "enum" => self.parse_enum()?,
+            "struct" => self.parse_aggregate(AggregateKind::Struct)?,
+            "object" => self.parse_aggregate(AggregateKind::Object)?,
+            "service" => {
+                return Err(self.err("there is no service kind; put entry functions on $root"));
+            }
+            other => {
+                return Err(self.err(format!("expected type declaration, found `{other}`")));
+            }
+        };
+        Ok(RawItem::Type(ty))
     }
 
-    fn parse_root(&mut self) -> Result<RawItem, SchemaError> {
+    fn parse_root(&mut self) -> Result<RawItem, Error> {
         let name = self.ident()?;
         if name.as_str() != "root" {
             return Err(self.err("expected $root"));
@@ -128,7 +149,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_scalar(&mut self) -> Result<RawItem, SchemaError> {
+    fn parse_scalar(&mut self) -> Result<RawType, Error> {
         self.skip();
         let name = self.ident()?;
         self.skip();
@@ -141,10 +162,10 @@ impl<'a> Parser<'a> {
                 builtin_name.as_str()
             ))
         })?;
-        Ok(RawItem::Scalar { name, builtin })
+        Ok(RawType::Scalar { name, builtin })
     }
 
-    fn parse_enum(&mut self) -> Result<RawItem, SchemaError> {
+    fn parse_enum(&mut self) -> Result<RawType, Error> {
         self.skip();
         let name = self.ident()?;
         self.skip();
@@ -179,22 +200,22 @@ impl<'a> Parser<'a> {
         if variants.is_empty() {
             return Err(self.err(format!("enum `{name}` has no variants")));
         }
-        Ok(RawItem::Enum { name, variants })
+        Ok(RawType::Enum { name, variants })
     }
 
-    fn parse_aggregate(&mut self, kind: AggregateKind) -> Result<RawItem, SchemaError> {
+    fn parse_aggregate(&mut self, kind: AggregateKind) -> Result<RawType, Error> {
         self.skip();
         let name = self.ident()?;
         self.skip();
         self.expect('{')?;
         let fields = self.parse_members(false)?;
         Ok(match kind {
-            AggregateKind::Struct => RawItem::Struct { name, fields },
-            AggregateKind::Object => RawItem::Object { name, fields },
+            AggregateKind::Struct => RawType::Struct { name, fields },
+            AggregateKind::Object => RawType::Object { name, fields },
         })
     }
 
-    fn parse_members(&mut self, variant: bool) -> Result<Vec<RawMember>, SchemaError> {
+    fn parse_members(&mut self, variant: bool) -> Result<Vec<RawMember>, Error> {
         let mut members = Vec::new();
         loop {
             self.skip();
@@ -211,31 +232,28 @@ impl<'a> Parser<'a> {
         Ok(members)
     }
 
-    fn parse_member(&mut self, variant: bool) -> Result<RawMember, SchemaError> {
+    fn parse_member(&mut self, variant: bool) -> Result<RawMember, Error> {
         let name = self.ident()?;
         self.skip();
-        let had_parens = self.peek() == Some('(');
         let args = if self.consume('(') {
             if variant {
                 return Err(self.err("variant fields cannot be methods"));
             }
-            self.parse_args()?
+            Some(self.parse_args()?)
         } else {
-            Vec::new()
+            None
         };
         self.skip();
-        let method = if self.consume_str("->") {
-            true
+        if self.consume_str("->") {
+            if args.is_none() {
+                return Err(self.err(format!("method `{name}` must declare arguments with `()`")));
+            }
         } else if self.consume(':') {
-            if had_parens {
+            if args.is_some() {
                 return Err(self.err("methods use `->`, not `:`"));
             }
-            false
         } else {
             return Err(self.err("expected `:` or `->`"));
-        };
-        if method && !had_parens {
-            return Err(self.err(format!("method `{name}` must declare arguments with `()`")));
         }
         self.skip();
         let ty = self.parse_type()?;
@@ -245,7 +263,6 @@ impl<'a> Parser<'a> {
             name,
             args,
             ty,
-            method,
             batch: ann.batch,
             mutate: ann.mutate,
             key: ann.key,
@@ -253,7 +270,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_args(&mut self) -> Result<Vec<RawArg>, SchemaError> {
+    fn parse_args(&mut self) -> Result<Vec<RawArg>, Error> {
         let mut args = Vec::new();
         loop {
             self.skip();
@@ -282,13 +299,21 @@ impl<'a> Parser<'a> {
         Ok(args)
     }
 
-    fn parse_type(&mut self) -> Result<TypeExpr, SchemaError> {
+    fn parse_type(&mut self) -> Result<TypeExpr, Error> {
+        self.parse_type_at(0)
+    }
+
+    fn parse_type_at(&mut self, depth: u32) -> Result<TypeExpr, Error> {
+        // The checker allows one list layer. This only keeps a hostile text off the stack.
+        if depth > 4 {
+            return Err(self.err("type nests too deep"));
+        }
         let name = self.ident()?;
         let mut expr = if name.as_str() == "list" {
             self.skip();
             self.expect('<')?;
             self.skip();
-            let inner = self.parse_type()?;
+            let inner = self.parse_type_at(depth + 1)?;
             self.skip();
             self.expect('>')?;
             TypeExpr::List {
@@ -312,7 +337,7 @@ impl<'a> Parser<'a> {
         Ok(expr)
     }
 
-    fn parse_annotations(&mut self) -> Result<Annotations, SchemaError> {
+    fn parse_annotations(&mut self) -> Result<Annotations, Error> {
         let mut ann = Annotations::default();
         loop {
             self.skip();
@@ -357,7 +382,7 @@ impl<'a> Parser<'a> {
         Ok(ann)
     }
 
-    fn reject_args(&mut self, has_args: bool, name: &str) -> Result<(), SchemaError> {
+    fn reject_args(&mut self, has_args: bool, name: &str) -> Result<(), Error> {
         if has_args {
             Err(self.err(format!("@{name} takes no arguments")))
         } else {
@@ -365,7 +390,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_literal(&mut self) -> Result<Literal, SchemaError> {
+    fn parse_literal(&mut self) -> Result<Literal, Error> {
         if self.consume('"') {
             let mut text = String::new();
             loop {
@@ -381,6 +406,8 @@ impl<'a> Parser<'a> {
                         text.push(match escaped {
                             '\\' | '"' => escaped,
                             'n' => '\n',
+                            'r' => '\r',
+                            't' => '\t',
                             other => {
                                 return Err(self.err(format!("unknown string escape `{other}`")));
                             }
@@ -397,8 +424,8 @@ impl<'a> Parser<'a> {
         if self.keyword("false") {
             return Ok(Literal::Bool(false));
         }
-        let negative = self.consume('-');
         let start = self.pos;
+        self.consume('-');
         if !self.peek().is_some_and(|ch| ch.is_ascii_digit()) {
             return Err(self.err("expected scalar literal"));
         }
@@ -416,22 +443,25 @@ impl<'a> Parser<'a> {
         } else {
             false
         };
+        // The sign is part of the text, so `i64::MIN` parses.
         let raw = &self.src[start..self.pos];
         if float {
             let value: f64 = raw
                 .parse()
-                .map_err(|_| self.err(format!("float `{raw}` is out of range")))?;
-            return Ok(Literal::Float(if negative { -value } else { value }));
+                .ok()
+                .filter(|value: &f64| value.is_finite())
+                .ok_or_else(|| self.err(format!("float `{raw}` is out of range")))?;
+            return Ok(Literal::Float(value));
         }
         let value: i64 = raw
             .parse()
             .map_err(|_| self.err(format!("integer `{raw}` is out of range")))?;
-        Ok(Literal::Int(if negative { -value } else { value }))
+        Ok(Literal::Int(value))
     }
 
-    fn parse_int(&mut self) -> Result<i64, SchemaError> {
-        let negative = self.consume('-');
+    fn parse_int(&mut self) -> Result<i64, Error> {
         let start = self.pos;
+        self.consume('-');
         if !self.peek().is_some_and(|ch| ch.is_ascii_digit()) {
             return Err(self.err("expected integer"));
         }
@@ -439,13 +469,11 @@ impl<'a> Parser<'a> {
             self.bump();
         }
         let raw = &self.src[start..self.pos];
-        let value: i64 = raw
-            .parse()
-            .map_err(|_| self.err(format!("integer `{raw}` is out of range")))?;
-        Ok(if negative { -value } else { value })
+        raw.parse()
+            .map_err(|_| self.err(format!("integer `{raw}` is out of range")))
     }
 
-    fn ident(&mut self) -> Result<Name, SchemaError> {
+    fn ident(&mut self) -> Result<Name, Error> {
         self.skip();
         let start = self.pos;
         let start_loc = self.location();
@@ -463,13 +491,13 @@ impl<'a> Parser<'a> {
             self.bump();
         }
         let raw = &self.src[start..self.pos];
-        Name::parse(raw).map_err(|_| SchemaError::Parse {
+        Name::parse(raw).map_err(|_| Error::Parse {
             location: start_loc,
             message: format!("invalid name `{raw}`"),
         })
     }
 
-    fn expect(&mut self, expected: char) -> Result<(), SchemaError> {
+    fn expect(&mut self, expected: char) -> Result<(), Error> {
         if self.consume(expected) {
             Ok(())
         } else {
@@ -554,8 +582,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn err(&self, message: impl Into<String>) -> SchemaError {
-        SchemaError::Parse {
+    fn err(&self, message: impl Into<String>) -> Error {
+        Error::Parse {
             location: self.location(),
             message: message.into(),
         }

@@ -1,14 +1,30 @@
+// The Growler runtime client. One ES module, no dependencies.
 // Browser and Node. Uses global fetch. No Node builtins.
 
+// A failed call or a failed slot. `code` is one of the protocol error codes.
 export class GrowlerError extends Error {
   constructor(error) {
     super(error?.message || "growler error")
+    this.name = "GrowlerError"
     this.code = error?.code || "internal"
     this.details = error?.details
   }
 }
 
+// An envelope failure with one of these codes can be caused by putting
+// several reads into one POST. Each read is then sent again on its own.
+const SPLIT_ON = new Set(["bad_selection", "too_large"])
+
 export class Wire {
+  // options:
+  //   url          the protocol endpoint
+  //   headers      a header map, or a function that returns one (may be async)
+  //   credentials  passed to fetch
+  //   timeoutMs    aborts a unary POST; the call rejects with code "timeout"
+  //   signal       aborts unary POSTs and live calls
+  //   maxBytes     largest response the client reads (default 8 MiB)
+  //   ints         "auto" (default): an int is a number when it is safe and a
+  //                bigint otherwise. "bigint": every int is a bigint.
   constructor(options) {
     if (!options || typeof options.url !== "string" || options.url.length === 0) {
       throw new Error("Wire requires a url")
@@ -16,7 +32,7 @@ export class Wire {
     this.url = options.url
     this.headers = options.headers || {}
     this.credentials = options.credentials
-    this.cbor = new Cbor()
+    this.cbor = new Cbor({ ints: options.ints })
     this.pending = []
     this.scheduled = null
     this.maxBytes = Number.isSafeInteger(options.maxBytes) && options.maxBytes > 0
@@ -28,20 +44,18 @@ export class Wire {
     this.signal = options.signal || null
   }
 
-  object(path, args, options) {
-    return new ObjectCall(this, path, args || {}, options || null)
-  }
-
-  async scalar(path, args, options) {
-    return this.call(path, args || {}, null, options || null)
-  }
-
+  // Start a call at `$root`. `path` is the method, or the way to it through
+  // compartment objects: `["pets", "get"]`.
+  //
+  // `{ mutate: true }` marks a write. The call and everything derived from it
+  // share one idempotency key, so the write is sent once however many of its
+  // fields are read. Pass `idempotency` to choose the key.
   openCall(path, args, options) {
     return new Call(
       this,
       Array.isArray(path) ? path : [path],
       args || {},
-      options || null,
+      newOrigin(options, 0),
       [],
       null,
       null,
@@ -59,8 +73,7 @@ export class Wire {
         at: at ?? null,
         slice: slice || null,
         leaf: Boolean(options?.leaf),
-        mutate: Boolean(options?.mutate),
-        idempotency: options?.idempotency || null,
+        origin: options?.origin || READ,
         resolve,
         reject,
       })
@@ -74,117 +87,155 @@ export class Wire {
     const batch = this.pending
     this.pending = []
     this.scheduled = null
-    let prepared
-    try {
-      prepared = batch.map((job) => this.prepare(job))
-    } catch (error) {
-      for (const job of batch) job.reject(error)
-      return
+    const reads = batch.filter((job) => !job.origin.mutate)
+    // One POST per write. Every read of one write call travels with it.
+    const writes = new Map()
+    for (const job of batch) {
+      if (!job.origin.mutate) continue
+      if (!writes.has(job.origin)) writes.set(job.origin, [])
+      writes.get(job.origin).push(job)
     }
-    const reads = prepared.filter((job) => !job.mutate)
-    const writes = prepared.filter((job) => job.mutate)
-    if (reads.length) await this.dispatch(reads)
-    for (const job of writes) await this.dispatch([job])
+    if (reads.length) await this.dispatch(reads, null)
+    for (const [origin, jobs] of writes) await this.dispatch(jobs, origin)
   }
 
-  prepare(job) {
-    return job
-  }
-
-  async dispatch(accepted) {
+  async dispatch(accepted, origin) {
     if (accepted.length === 0) return
-    const keys = [...new Set(accepted.map((job) => job.idempotency).filter(Boolean))]
-    if (keys.length > 1) {
-      const error = new GrowlerError({ code: "bad_request", message: "one idempotency key per POST" })
-      for (const job of accepted) job.reject(error)
-      return
-    }
-    const mutate = accepted.some((job) => job.mutate)
-    const key = keys[0] || (mutate ? randomId() : null)
     try {
       const root = {}
-      for (const job of accepted) {
-        const stepped = job.steps?.length
-        const leaf = stepped
-          ? { $args: job.args }
-          : job.select && job.select !== true
-            ? { $args: job.args, ...job.select }
-            : { $args: job.args }
-        if (job.at != null) leaf.$at = job.at
-        if (job.slice) leaf.$slice = job.slice
-        job.methodRead = placeAliased(root, job.names, leaf)
-        let cursor = root
-        for (const key of job.methodRead) cursor = cursor[key]
-        job.stepReads = stepped ? installSteps(cursor, job.steps, job.select) : null
+      for (const job of accepted) job.plan = join(root, job.names[0], selectionOf(job))
+      if (origin) {
+        // Every read of a write must reach the same call. An alias of the
+        // write would be a second write.
+        const write = planAt(accepted[0], origin.depth)
+        for (const job of accepted) {
+          const plan = planAt(job, origin.depth)
+          if (!write || !plan || plan.at !== write.at || plan.key !== write.key) {
+            throw new GrowlerError({
+              code: "bad_selection",
+              message: "this write is read in two forms in one turn, whole and by field; read it with one fetch(select)",
+            })
+          }
+        }
+        // The key names one submission: this selection. The server answers
+        // the same key with another selection with `conflict`, and if it has
+        // forgotten the key it would run the write a second time. So it is
+        // refused here, before anything is sent.
+        const sent = hex(this.cbor.encode(root))
+        if (origin.sent && origin.sent !== sent) {
+          throw new GrowlerError({
+            code: "conflict",
+            message: "this write was already sent with another selection; read its fields in one turn or with one fetch(select)",
+          })
+        }
+        origin.sent = sent
       }
-      const decoded = await this.post(root, key)
-      if (decoded.status === "error") {
-        const error = new GrowlerError(decoded.error || { code: "internal", message: "call failed" })
+      const decoded = await this.post(root, origin ? origin.key : null)
+      if (decoded?.status === "error") {
+        throw new GrowlerError(decoded.error || { code: "internal", message: "call failed" })
+      }
+      const data = own(decoded?.data, "$root")
+      // The whole answer can fail after the call ran: `$root` is then the error.
+      const whole = slotError(data)
+      if (!whole || !this.shared(accepted, origin, whole.code)) {
+        for (const job of accepted) {
+          try {
+            // What this read would have received had it been sent alone.
+            const mine = shape(data, { fields: [[job.names[0], job.plan]], on: null })
+            const methodNode = readPath(mine, job.names, job.leaf)
+            job.resolve(readSteps(methodNode, job.steps || [], job.leaf))
+          } catch (error) {
+            job.reject(error)
+          }
+        }
+        return
+      }
+    } catch (error) {
+      if (!this.shared(accepted, origin, error?.code)) {
         for (const job of accepted) job.reject(error)
         return
       }
-      for (const job of accepted) {
-        try {
-          const methodNode = readPath(decoded.data?.$root, job.methodRead)
-          job.resolve(readSteps(methodNode, job.stepReads || [], job.leaf))
-        } catch (error) {
-          job.reject(error)
-        }
-      }
-    } catch (error) {
-      for (const job of accepted) job.reject(error)
     }
+    await Promise.all(accepted.map((job) => this.dispatch([job], null)))
   }
 
+  // Reads that only shared a POST do not share its failure: the selection may
+  // have been too costly or too large only in combination. Each is sent again
+  // on its own. A write is never sent again here.
+  shared(accepted, origin, code) {
+    return !origin && accepted.length > 1 && SPLIT_ON.has(code)
+  }
+
+  // Open a live call. Returns `{ snapshots, close }`: an async iterator of
+  // response envelopes and the way to end it. The `signal` of the wire also
+  // ends it. `timeoutMs` does not apply: a live call stays open.
   open(path, args, select) {
     const names = Array.isArray(path) ? path : [path]
     const controller = new AbortController()
     const wire = this
+    let closed = false
+    if (this.signal?.aborted) controller.abort()
+    else this.signal?.addEventListener("abort", () => controller.abort(), { once: true })
     const snapshots = (async function* () {
-      const root = {}
-      const leaf = select ? { $args: args || {}, ...select } : { $args: args || {} }
-      place(root, names, leaf)
-      const extra = typeof wire.headers === "function" ? await wire.headers() : wire.headers
-      const response = await fetch(wire.url, {
-        method: "POST",
-        cache: "no-store",
-        credentials: wire.credentials,
-        signal: controller.signal,
-        headers: { "content-type": "application/cbor", ...extra },
-        body: wire.cbor.encode({ v: 1, id: randomId(), live: true, $root: root }),
-      })
-      if (!response.ok || !response.body) {
-        throw await errorFrom(wire, response)
-      }
-      rejectOversized(response, wire.maxBytes)
-      const reader = response.body.getReader()
-      let buffer = new Uint8Array(0)
-      while (true) {
-        const chunk = await reader.read()
-        if (chunk.value) buffer = concatBytes(buffer, chunk.value)
-        if (buffer.length > wire.maxBytes) {
-          throw new GrowlerError({ code: "too_large", message: "response is too large" })
+      try {
+        const root = {}
+        const leaf = select ? { $args: args || {}, ...select } : { $args: args || {} }
+        place(root, names, leaf)
+        const extra = typeof wire.headers === "function" ? await wire.headers() : wire.headers
+        const init = {
+          method: "POST",
+          cache: "no-store",
+          signal: controller.signal,
+          headers: { "content-type": "application/cbor", ...extra },
+          body: wire.cbor.encode({ v: 1, id: randomId(), live: true, $root: root }),
         }
-        while (buffer.length > 0) {
-          const decoded = wire.cbor.decodeOne(buffer)
-          if (decoded.incomplete) break
-          buffer = buffer.subarray(decoded.used)
-          if (decoded.value?.kind === "ping") continue
-          if (!decoded.value || typeof decoded.value !== "object" || decoded.value.v == null) {
-            throw new GrowlerError({ code: "bad_request", message: "live item is not an envelope" })
+        if (wire.credentials) init.credentials = wire.credentials
+        const response = await fetch(wire.url, init)
+        if (!response.ok || !response.body) {
+          throw await errorFrom(wire, response)
+        }
+        const reader = response.body.getReader()
+        let buffer = new Uint8Array(0)
+        while (true) {
+          const chunk = await reader.read()
+          if (chunk.value) buffer = concatBytes(buffer, chunk.value)
+          while (buffer.length > 0) {
+            const decoded = wire.cbor.decodeOne(buffer)
+            if (decoded.incomplete) break
+            buffer = buffer.subarray(decoded.used)
+            if (own(decoded.value, "kind") === "ping") continue
+            if (!decoded.value || typeof decoded.value !== "object" || own(decoded.value, "v") == null) {
+              throw new GrowlerError({ code: "bad_request", message: "live item is not an envelope" })
+            }
+            yield decoded.value
+            if (own(decoded.value, "status") === "error") return
           }
-          yield decoded.value
-          if (decoded.value?.status === "error") return
-        }
-        if (chunk.done) {
-          if (buffer.length > 0) {
-            throw new GrowlerError({ code: "bad_request", message: "truncated live item" })
+          // What is left is one unfinished item. No item may be larger than the cap.
+          if (buffer.length > wire.maxBytes) {
+            throw new GrowlerError({ code: "too_large", message: "response is too large" })
           }
-          break
+          if (chunk.done) {
+            if (buffer.length > 0) {
+              throw new GrowlerError({ code: "bad_request", message: "truncated live item" })
+            }
+            break
+          }
         }
+      } catch (error) {
+        // `close()` is how a subscription ends. It is not a failure.
+        if (closed) return
+        throw error
+      } finally {
+        controller.abort()
       }
     })()
-    return { snapshots, close() { controller.abort() } }
+    return {
+      snapshots,
+      close() {
+        closed = true
+        controller.abort()
+      },
+    }
   }
 
   async post(root, idempotency) {
@@ -197,7 +248,13 @@ export class Wire {
     const body = this.cbor.encode(envelope)
     const extra = typeof this.headers === "function" ? await this.headers() : this.headers
     const controller = new AbortController()
-    const timer = this.timeoutMs > 0 ? setTimeout(() => controller.abort(), this.timeoutMs) : null
+    let timedOut = false
+    const timer = this.timeoutMs > 0
+      ? setTimeout(() => {
+        timedOut = true
+        controller.abort()
+      }, this.timeoutMs)
+      : null
     const upstream = this.signal
     const onAbort = () => controller.abort()
     if (upstream) {
@@ -221,11 +278,42 @@ export class Wire {
       rejectOversized(response, this.maxBytes)
       const decoded = this.cbor.decode(await readCapped(response, this.maxBytes))
       return decoded
+    } catch (error) {
+      // The client gave up. Whether the server ran the call is not known.
+      if (timedOut) throw new GrowlerError({ code: "timeout", message: "client timeout" })
+      throw error
     } finally {
       if (timer) clearTimeout(timer)
       if (upstream) upstream.removeEventListener("abort", onAbort)
     }
   }
+}
+
+// What a read carries instead of a write's origin.
+const READ = Object.freeze({ mutate: false, key: null, sent: null, depth: 0 })
+
+// One write submission: its key, the selection it was sent with, and how
+// many steps below the method of its call the write itself is.
+function newOrigin(options, depth) {
+  if (!options?.mutate) return READ
+  return { mutate: true, key: options.idempotency || null, sent: null, depth }
+}
+
+// A property the server sent, never one inherited from Object.prototype.
+function own(slot, key) {
+  if (slot == null || typeof slot !== "object") return undefined
+  return Object.prototype.hasOwnProperty.call(slot, key) ? slot[key] : undefined
+}
+
+function slotError(slot) {
+  const error = own(slot, "$error")
+  return error && typeof error === "object" ? error : null
+}
+
+function hex(bytes) {
+  let out = ""
+  for (const byte of bytes) out += byte.toString(16).padStart(2, "0")
+  return out
 }
 
 async function errorFrom(wire, response) {
@@ -235,12 +323,12 @@ async function errorFrom(wire, response) {
   } catch {
     decoded = null
   }
-  const error = decoded?.error
+  const error = own(decoded, "error")
   if (error && typeof error === "object") {
     return new GrowlerError({
-      code: error.code || httpCode(response.status),
-      message: error.message || `HTTP ${response.status}`,
-      details: error.details,
+      code: own(error, "code") || httpCode(response.status),
+      message: own(error, "message") || `HTTP ${response.status}`,
+      details: own(error, "details"),
     })
   }
   return new GrowlerError({ code: httpCode(response.status), message: `HTTP ${response.status}` })
@@ -275,37 +363,249 @@ async function readCapped(response, maxBytes) {
   }
 }
 
-function placeAliased(root, names, leaf) {
-  let cursor = root
-  const read = []
-  for (let i = 0; i < names.length - 1; i += 1) {
-    const name = names[i]
-    if (!cursor[name] || cursor[name] === true || cursor[name].$field) cursor[name] = {}
-    cursor = cursor[name]
-    read.push(name)
-  }
-  const name = names[names.length - 1]
-  const existing = cursor[name]
-  if (!existing) {
-    cursor[name] = leaf
-    read.push(name)
-    return read
-  }
-  if (sameCall(existing, leaf)) {
-    cursor[name] = mergeSelection(existing, leaf)
-    read.push(name)
-    return read
-  }
-  const alias = nextAlias(cursor)
-  cursor[alias] = { $field: name, ...leaf }
-  read.push(alias)
-  return read
+// ---- The reads of one POST ----
+//
+// Every read brings a selection tree of its own. `join` adds one node of it
+// to the request and answers with a plan: under which key this read finds
+// its answer, and which keys beneath that are its own. Two reads share a
+// request node only when they make the same call (target, arguments, window)
+// in the same form (`true`, named fields, or `$on`). Otherwise the later
+// read gets an alias. `shape` then cuts the answer down to the selection the
+// read made, so no read changes what another read receives.
+
+function isMap(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) && !(value instanceof Uint8Array)
 }
 
-function sameCall(existing, leaf) {
-  return sameValue(existing.$args || {}, leaf.$args || {})
-    && (existing.$at ?? null) === (leaf.$at ?? null)
-    && sameValue(existing.$slice || null, leaf.$slice || null)
+function hasOwn(map, key) {
+  return Object.prototype.hasOwnProperty.call(map, key)
+}
+
+// Set an own property, also for a key like `__proto__`.
+function put(map, key, value) {
+  Object.defineProperty(map, key, { value, enumerable: true, writable: true, configurable: true })
+}
+
+// The selection one read makes under `$root`: the way to its method, the
+// call, its steps, and what it selects at the end.
+function selectionOf(job) {
+  const steps = job.steps || []
+  let inner = job.select
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const node = stepNode(steps[i], inner)
+    inner = {}
+    put(inner, steps[i].name, node)
+  }
+  let node = { $args: job.args }
+  if (job.at != null) node.$at = job.at
+  if (job.slice) node.$slice = job.slice
+  if (inner && inner !== true) {
+    for (const key of Object.keys(inner)) put(node, key, inner[key])
+  }
+  for (let i = job.names.length - 1; i > 0; i -= 1) {
+    const outer = {}
+    put(outer, job.names[i], node)
+    node = outer
+  }
+  return node
+}
+
+// The node of one step: its operators, and beneath them `inner`, the rest of
+// the read. A `variant` step puts `inner` into that branch of `$on`.
+function stepNode(step, inner) {
+  const node = {}
+  if (step.args) node.$args = step.args
+  if (step.at != null) node.$at = step.at
+  if (step.slice) node.$slice = step.slice
+  if (step.variant) {
+    node.$on = {}
+    put(node.$on, step.variant, inner == null || inner === true ? true : inner)
+    return node
+  }
+  if (inner == null) return node
+  if (inner === true) return Object.keys(node).length ? node : true
+  for (const key of Object.keys(inner)) put(node, key, inner[key])
+  return node
+}
+
+// What makes a node a call of its own: arguments, window, and any other `$`
+// key. `$field` names the target and a `$on` map is joined branch by branch,
+// so neither is part of it. No arguments and `{}` are the same.
+function operators(node) {
+  const out = { $args: {} }
+  if (!isMap(node)) return out
+  for (const key of Object.keys(node)) {
+    if (!key.startsWith("$") || key === "$field") continue
+    if (key === "$on" && isMap(node.$on)) continue
+    if (key === "$args" && node.$args == null) continue
+    out[key] = node[key]
+  }
+  return out
+}
+
+// `true` and a map of operators are the whole value. A map with keys names
+// fields, a map with `$on` selects by variant. `{}` and anything that is
+// neither `true` nor a map are what the server refuses.
+function formOf(node) {
+  if (node === true) return "whole"
+  if (!isMap(node)) return "odd"
+  const keys = Object.keys(node)
+  if (keys.length === 0) return "empty"
+  const named = keys.some((key) => !key.startsWith("$"))
+  // `$on` next to plain keys is refused as a whole. It shares a node only
+  // with a read that makes the same mistake.
+  if (isMap(node.$on)) return named ? "odd" : "on"
+  return named ? "fields" : "whole"
+}
+
+// The schema member a node selects: `$field`, or the key it is under.
+function targetOf(node, key) {
+  return isMap(node) && typeof node.$field === "string" ? node.$field : key
+}
+
+// True when a read may share the request node another read placed.
+function fits(existing, incoming) {
+  const form = formOf(existing)
+  if (form !== formOf(incoming)) return false
+  if (form === "odd") return sameValue(existing, incoming)
+  if (!sameValue(operators(existing), operators(incoming))) return false
+  if (form !== "on") return true
+  // A variant key cannot be aliased. A branch both reads name must have one form.
+  return Object.keys(incoming.$on).every((variant) => !hasOwn(existing.$on, variant)
+    || (selectsFields(existing.$on[variant]) && selectsFields(incoming.$on[variant]))
+    || sameValue(existing.$on[variant], incoming.$on[variant]))
+}
+
+// The body of a `$on` branch that names fields, and nothing else.
+function selectsFields(body) {
+  if (!isMap(body)) return false
+  const keys = Object.keys(body)
+  return keys.length > 0 && keys.every((key) => !key.startsWith("$"))
+}
+
+// Why the server refuses a node that is not `true` or a map with entries.
+function refusalOf(node) {
+  if (node === true) return null
+  if (!isMap(node)) return "field selection must be true or a map"
+  return Object.keys(node).length === 0 ? "empty selection" : null
+}
+
+// The request node for `node` before its fields are joined in: its operators,
+// and `$field` when it goes under an alias.
+function shell(node, alias) {
+  if (!isMap(node)) return alias === null ? node : { $field: alias }
+  const out = {}
+  if (alias !== null) out.$field = alias
+  for (const key of Object.keys(node)) {
+    if (!key.startsWith("$") || (key === "$field" && alias !== null)) continue
+    out[key] = key === "$on" && isMap(node.$on) ? {} : node[key]
+  }
+  return out
+}
+
+// Add `node`, which one read selects under `name`, to the request map
+// `parent`. Returns the plan of that read for it.
+function join(parent, name, node) {
+  if (!hasOwn(parent, name)) {
+    put(parent, name, shell(node, null))
+    return fill(parent, name, node)
+  }
+  const target = targetOf(node, name)
+  const home = [name, ...Object.keys(parent)].find((key) => !key.startsWith("$")
+    && targetOf(parent[key], key) === target && fits(parent[key], node))
+  if (home !== undefined) return fill(parent, home, node)
+  // The key holds another call or another form. An alias is a map, and a
+  // valid one, so a node the server refuses cannot be sent under one: this
+  // read gets the refusal here.
+  const refused = refusalOf(node)
+  if (refused) return { at: parent, key: null, fields: null, on: null, refused }
+  const alias = nextAlias(parent)
+  put(parent, alias, shell(node, target))
+  return fill(parent, alias, node)
+}
+
+// Join what `node` selects into the request node at `parent[key]`.
+function fill(parent, key, node) {
+  const plan = { at: parent, key, fields: null, on: null, refused: null }
+  const home = parent[key]
+  if (!isMap(node) || !isMap(home)) return plan
+  if (isMap(node.$on) && isMap(home.$on)) {
+    plan.on = new Map()
+    for (const variant of Object.keys(node.$on)) {
+      plan.on.set(variant, joinBranch(home.$on, variant, node.$on[variant]))
+    }
+  }
+  for (const name of Object.keys(node)) {
+    if (name.startsWith("$")) continue
+    if (!plan.fields) plan.fields = []
+    plan.fields.push([name, join(home, name, node[name])])
+  }
+  return plan
+}
+
+function joinBranch(on, variant, body) {
+  const branch = { fields: null, on: null }
+  if (!selectsFields(body)) {
+    // `true`, or something the server refuses. It is sent as it is.
+    if (!hasOwn(on, variant)) put(on, variant, body)
+    return branch
+  }
+  if (!hasOwn(on, variant)) put(on, variant, {})
+  branch.fields = Object.keys(body).map((name) => [name, join(on[variant], name, body[name])])
+  return branch
+}
+
+// The plan of the node `depth` steps below the method of a read. Down to
+// there a read is a chain: every node has one child.
+function planAt(job, depth) {
+  let plan = job.plan
+  for (let i = 1; plan && i < job.names.length; i += 1) plan = plan.fields?.[0]?.[1]
+  for (let i = 0; plan && i < depth; i += 1) {
+    const above = i > 0 ? job.steps[i - 1].variant : null
+    plan = (above ? plan.on?.get(above) : plan)?.fields?.[0]?.[1]
+  }
+  return plan || null
+}
+
+// Cut `value`, the answer under a request key, down to what one read
+// selected there. The result shares nothing with the answer of another read.
+function shape(value, plan) {
+  if (value == null) return value
+  if (Array.isArray(value)) return value.map((item) => shape(item, plan))
+  if (!isMap(value) || slotError(value)) return copy(value)
+  if (plan.on) return shapeOn(value, plan)
+  if (plan.fields) return shapeFields(value, plan.fields)
+  return copy(value)
+}
+
+function shapeFields(value, fields) {
+  const out = {}
+  for (const [name, plan] of fields) {
+    if (plan.refused) put(out, name, { $error: { code: "bad_selection", message: plan.refused } })
+    else if (hasOwn(value, plan.key)) put(out, name, shape(value[plan.key], plan))
+  }
+  return out
+}
+
+function shapeOn(value, plan) {
+  const out = {}
+  for (const key of Object.keys(value)) {
+    const branch = plan.on.get(key)
+    if (branch) put(out, key, branch.fields ? shape(value[key], branch) : copy(value[key]))
+    // Not a branch of this read and not an error: the active variant, as the
+    // server names it to a read that did not list it.
+    else if (!slotError(value[key])) put(out, key, null)
+  }
+  return out
+}
+
+function copy(value) {
+  if (Array.isArray(value)) return value.map(copy)
+  if (value instanceof Uint8Array) return value.slice()
+  if (value === null || typeof value !== "object") return value
+  const out = {}
+  for (const key of Object.keys(value)) put(out, key, copy(value[key]))
+  return out
 }
 
 function sameValue(left, right) {
@@ -330,107 +630,9 @@ function sameValue(left, right) {
     const leftKeys = Object.keys(left)
     const rightKeys = Object.keys(right)
     if (leftKeys.length !== rightKeys.length) return false
-    return leftKeys.every((key) => sameValue(left[key], right[key]))
+    return leftKeys.every((key) => hasOwn(right, key) && sameValue(left[key], right[key]))
   }
   return Object.is(left, right)
-}
-
-function mergeSelection(existing, next) {
-  const out = { ...existing }
-  for (const key of Object.keys(next)) {
-    if (key === "$on" && out.$on && next.$on && typeof out.$on === "object" && typeof next.$on === "object") {
-      out.$on = mergeSelection(out.$on, next.$on)
-      continue
-    }
-    if (key.startsWith("$")) {
-      if (out[key] === undefined) out[key] = next[key]
-      continue
-    }
-    if (out[key] !== undefined && distinctCall(out[key], next[key])) {
-      const alias = nextAlias(out)
-      out[alias] = next[key] === true ? { $field: key } : { $field: key, ...next[key] }
-      continue
-    }
-    out[key] = mergeValue(out[key], next[key])
-  }
-  return out
-}
-
-function mergeValue(existing, next) {
-  if (existing === true && next === true) return true
-  if (existing === true) return hasCall(next) ? next : true
-  if (next === true) return hasCall(existing) ? existing : true
-  if (!existing || typeof existing !== "object" || !next || typeof next !== "object") return next
-  return mergeSelection(existing, next)
-}
-
-function hasCall(node) {
-  if (!node || typeof node !== "object") return false
-  if (node.$args || node.$at != null || node.$slice) return true
-  return Object.keys(node).some((key) => !key.startsWith("$") && hasCall(node[key]))
-}
-
-function distinctCall(existing, incoming) {
-  if (!existing || typeof existing !== "object" || !incoming || typeof incoming !== "object") return false
-  const marked = (node) => node.$args || node.$at != null || node.$slice
-  if (!marked(existing) && !marked(incoming)) return false
-  return !sameCall(existing, incoming)
-}
-
-function installSteps(cursor, steps, tail) {
-  const reads = []
-  let parent = cursor
-  for (let i = 0; i < steps.length; i += 1) {
-    const step = steps[i]
-    const last = i === steps.length - 1
-    const piece = stepPiece(step, last ? tail : null)
-    const key = placeField(parent, step.name, piece)
-    reads.push({ ...step, key })
-    if (!last) parent = descend(parent, key, step)
-  }
-  return reads
-}
-
-function stepPiece(step, tail) {
-  const node = {}
-  if (step.args) node.$args = step.args
-  if (step.at != null) node.$at = step.at
-  if (step.slice) node.$slice = step.slice
-  if (step.variant) {
-    node.$on = { [step.variant]: tail == null || tail === true ? true : tail }
-    return node
-  }
-  if (tail == null) return Object.keys(node).length ? node : {}
-  if (tail === true) return Object.keys(node).length ? node : true
-  return { ...node, ...tail }
-}
-
-function placeField(parent, name, incoming) {
-  const existing = parent[name]
-  if (existing === undefined) {
-    parent[name] = incoming
-    return name
-  }
-  if (distinctCall(existing, incoming)) {
-    const alias = nextAlias(parent)
-    parent[alias] = incoming === true ? { $field: name } : { $field: name, ...incoming }
-    return alias
-  }
-  parent[name] = mergeValue(existing, incoming)
-  return name
-}
-
-function descend(parent, key, step) {
-  const placed = parent[key]
-  if (step.variant) {
-    if (!placed.$on[step.variant] || placed.$on[step.variant] === true) placed.$on[step.variant] = {}
-    return placed.$on[step.variant]
-  }
-  if (placed === true) {
-    parent[key] = {}
-    return parent[key]
-  }
-  return placed
 }
 
 function nextAlias(cursor) {
@@ -461,88 +663,97 @@ function concatBytes(left, right) {
   return out
 }
 
-function narrowInt(value) {
-  if (typeof value !== "bigint") return value
-  const max = BigInt(Number.MAX_SAFE_INTEGER)
-  if (value > max || value < -max) return value
-  return Number(value)
-}
-
-function readPath(root, names) {
+// The way down to the method node. An error or a null on the way is the answer.
+function readPath(root, names, leaf) {
   let slot = root
-  for (const name of names) slot = slot?.[name]
-  return slot
+  for (const name of names) {
+    if (slot == null) {
+      if (leaf) throw new GrowlerError({ code: "not_found", message: "null" })
+      return null
+    }
+    const error = slotError(slot)
+    if (error) {
+      if (leaf) throw new GrowlerError(error)
+      return slot
+    }
+    slot = own(slot, name)
+  }
+  return slot === undefined ? null : slot
 }
 
+// A call under construction. Nothing is sent until `value()`, `fetch()`,
+// `read()`, or `live()`.
 export class Call {
-  constructor(wire, names, args, options, steps, index, window) {
+  constructor(wire, names, args, origin, steps, index, window) {
     this.wire = wire
     this.names = names
     this.args = args
-    this.options = options
+    this.origin = origin
     this.steps = steps
     this.index = index
     this.window = window
   }
 
   field(name) {
-    return new Call(this.wire, this.names, this.args, this.options, this.steps.concat([{ name }]), this.index, this.window)
+    return new Call(this.wire, this.names, this.args, this.origin, this.steps.concat([{ name }]), this.index, this.window)
   }
 
+  // Step into one variant of a data enum. Another variant rejects a leaf with `conflict`.
   variant(name) {
     const steps = this.steps.slice()
     if (steps.length === 0) return this
     const last = { ...steps[steps.length - 1], variant: name }
     steps[steps.length - 1] = last
-    return new Call(this.wire, this.names, this.args, this.options, steps, this.index, this.window)
+    return new Call(this.wire, this.names, this.args, this.origin, steps, this.index, this.window)
   }
 
   at(index) {
     if (this.steps.length === 0) {
-      return new Call(this.wire, this.names, this.args, this.options, this.steps, index, null)
+      return new Call(this.wire, this.names, this.args, this.origin, this.steps, index, null)
     }
     const steps = this.steps.slice()
     steps[steps.length - 1] = { ...steps[steps.length - 1], at: index }
-    return new Call(this.wire, this.names, this.args, this.options, steps, this.index, this.window)
+    return new Call(this.wire, this.names, this.args, this.origin, steps, this.index, this.window)
   }
 
   slice(start, end) {
     const window = [start, end]
     if (this.steps.length === 0) {
-      return new Call(this.wire, this.names, this.args, this.options, this.steps, null, window)
+      return new Call(this.wire, this.names, this.args, this.origin, this.steps, null, window)
     }
     const steps = this.steps.slice()
     steps[steps.length - 1] = { ...steps[steps.length - 1], slice: window }
-    return new Call(this.wire, this.names, this.args, this.options, steps, this.index, this.window)
+    return new Call(this.wire, this.names, this.args, this.origin, steps, this.index, this.window)
   }
 
+  // A method on the value so far. `{ mutate: true }` starts a write of its
+  // own: that call and what is derived from it share a new idempotency key.
   method(name, args, options) {
-    const opts = options?.mutate ? Object.assign({}, this.options, { mutate: true }) : this.options
-    return new Call(this.wire, this.names, this.args, opts, this.steps.concat([{ name, args: args || {} }]), this.index, this.window)
+    const origin = options?.mutate ? newOrigin(options, this.steps.length + 1) : this.origin
+    return new Call(this.wire, this.names, this.args, origin, this.steps.concat([{ name, args: args || {} }]), this.index, this.window)
   }
 
+  // The value at this path. Rejects when the slot, or anything above it, is an error or null.
   value() {
     return this.fetch(true, true)
   }
 
+  // The selected tree at this path. Slot errors stay in the tree as `{ $error }`.
   fetch(select, leaf) {
-    const options = Object.assign({}, this.options)
-    if (leaf) options.leaf = true
-    if (options.mutate && !options.idempotency) {
-      options.idempotency = randomId()
-      this.options = Object.assign({}, this.options, { idempotency: options.idempotency })
-    }
+    if (this.origin.mutate && !this.origin.key) this.origin.key = randomId()
     return this.wire.call(
       this.names,
       this.args,
       select,
-      options,
+      { leaf: Boolean(leaf), origin: this.origin },
       this.steps,
       this.index,
       this.window,
     )
   }
 
+  // `fetch` with the selection written as property reads:
+  // `call.read((flight) => { flight.ident; flight.origin.code })`.
   async read(visit) {
     const paths = []
     visit(recordProxy([], paths))
@@ -615,62 +826,36 @@ function wrapStep(step, inner) {
 }
 
 function readSteps(root, steps, leaf) {
+  const missing = () => {
+    if (leaf) throw new GrowlerError({ code: "not_found", message: "null" })
+    return null
+  }
   let slot = root
   for (const step of steps) {
-    if (slot == null) {
-      if (leaf) throw new GrowlerError({ code: "not_found", message: "null" })
-      return null
-    }
-    if (slot.$error) {
-      if (leaf) throw new GrowlerError(slot.$error)
+    if (slot == null) return missing()
+    const error = slotError(slot)
+    if (error) {
+      if (leaf) throw new GrowlerError(error)
       return slot
     }
-    const key = step.key || step.name
-    if (step.variant) {
-      slot = slot[key]
-      if (slot == null) {
-        if (leaf) throw new GrowlerError({ code: "not_found", message: "null" })
-        return null
-      }
-      if (slot.$error) {
-        if (leaf) throw new GrowlerError(slot.$error)
-        return slot
-      }
-      if (!Object.prototype.hasOwnProperty.call(slot, step.variant)) {
-        if (leaf) throw new GrowlerError({ code: "conflict", message: step.variant })
-        return slot
-      }
-      slot = slot[step.variant]
-      continue
+    slot = own(slot, step.name)
+    if (!step.variant) continue
+    if (slot == null) return missing()
+    const inner = slotError(slot)
+    if (inner) {
+      if (leaf) throw new GrowlerError(inner)
+      return slot
     }
-    slot = slot[key]
+    if (typeof slot !== "object" || !Object.prototype.hasOwnProperty.call(slot, step.variant)) {
+      if (leaf) throw new GrowlerError({ code: "conflict", message: step.variant })
+      return slot
+    }
+    slot = slot[step.variant]
   }
-  if (leaf && (slot == null)) throw new GrowlerError({ code: "not_found", message: "null" })
-  if (leaf && slot.$error) throw new GrowlerError(slot.$error)
+  if (slot == null) return missing()
+  const error = slotError(slot)
+  if (leaf && error) throw new GrowlerError(error)
   return slot
-}
-
-export class ObjectCall {
-  constructor(wire, name, args, options) {
-    this.wire = wire
-    this.name = name
-    this.args = args
-    this.options = options
-  }
-
-  $fetch(select) {
-    return this.wire.call(this.name, this.args, select || {}, this.options)
-  }
-
-  $leaf(name) {
-    return this.$fetch({ [name]: true }).then((value) => {
-      if (value == null) throw new GrowlerError({ code: "not_found", message: "null" })
-      if (value.$error) throw new GrowlerError(value.$error)
-      if (value[name] == null) throw new GrowlerError({ code: "not_found", message: "null" })
-      if (value[name].$error) throw new GrowlerError(value[name].$error)
-      return value[name]
-    })
-  }
 }
 
 function httpCode(status) {
@@ -696,7 +881,13 @@ function randomId() {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 
+// The CBOR subset of the protocol: text keys, definite lengths, no tags.
 export class Cbor {
+  // options.ints: "auto" (default) or "bigint".
+  constructor(options) {
+    this.bigints = options?.ints === "bigint"
+  }
+
   encode(value) {
     const out = []
     this.write(out, value)
@@ -713,7 +904,7 @@ export class Cbor {
   }
 
   decodeOne(bytes) {
-    const reader = new Reader(bytes)
+    const reader = new Reader(bytes, this.bigints)
     try {
       const value = reader.read()
       return { value, used: reader.pos, incomplete: false }
@@ -737,11 +928,15 @@ export class Cbor {
       return
     }
     if (typeof value === "number") {
-      if (!Number.isInteger(value)) {
+      // A number is sent as an int when it is one: integral, not negative
+      // zero, and inside i64. Anything else is a float64.
+      if (Object.is(value, -0) || !Number.isInteger(value) || value < -(2 ** 63) || value >= 2 ** 63) {
         this.writeFloat(out, value)
-        return
+      } else if (Number.isSafeInteger(value)) {
+        this.writeInt(out, value)
+      } else {
+        this.writeBigInt(out, BigInt(value))
       }
-      this.writeInt(out, value)
       return
     }
     if (typeof value === "string") {
@@ -773,10 +968,6 @@ export class Cbor {
   }
 
   writeInt(out, value) {
-    if (!Number.isSafeInteger(value)) {
-      this.writeBigInt(out, BigInt(value))
-      return
-    }
     if (value >= 0) {
       this.header(out, 0, value)
       return
@@ -827,16 +1018,30 @@ export class Cbor {
   }
 }
 
+// A response nests deeper than a request: every list and every variant adds a level.
+const MAX_DEPTH = 256
+
 class Reader {
-  constructor(bytes) {
+  constructor(bytes, bigints) {
     this.bytes = bytes
     this.pos = 0
     this.depth = 0
+    this.bigints = bigints
+  }
+
+  // An int in the range a number holds exactly is a number, unless the
+  // caller asked for bigint everywhere.
+  int(value) {
+    if (this.bigints) return BigInt(value)
+    if (typeof value !== "bigint") return value
+    const max = BigInt(Number.MAX_SAFE_INTEGER)
+    if (value > max || value < -max) return value
+    return Number(value)
   }
 
   read() {
     this.depth += 1
-    if (this.depth > 32) throw new Error("CBOR nesting exceeds the limit")
+    if (this.depth > MAX_DEPTH) throw new Error("CBOR nesting exceeds the limit")
     const initial = this.byte()
     const major = initial >> 5
     const info = initial & 0x1f
@@ -854,18 +1059,17 @@ class Reader {
         if (typeof argument === "bigint" && argument > 9223372036854775807n) {
           throw new Error("integer does not fit i64")
         }
-        value = narrowInt(argument)
+        value = this.int(argument)
         break
-      case 1: {
-        const minArg = 9223372036854775808n
+      case 1:
+        // The value is -1 - argument. The lowest i64 has argument 2^63 - 1.
         if (typeof argument === "bigint") {
-          if (argument > minArg) throw new Error("negative integer does not fit i64")
-          value = argument === minArg ? -9223372036854775808n : narrowInt(-1n - argument)
+          if (argument > 9223372036854775807n) throw new Error("negative integer does not fit i64")
+          value = this.int(-1n - argument)
         } else {
-          value = -1 - argument
+          value = this.int(-1 - argument)
         }
         break
-      }
       case 2:
         value = new Uint8Array(this.take(argument))
         break

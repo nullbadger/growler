@@ -4,12 +4,12 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 
-use growler::exec::{
-    Ctx, DenyFields, Engine, ExecConfig, ExecError, FieldCall, Fill, Identity, MemoryIdempotency,
-    MemoryNotifier, Output, Parent, Resolve, Window,
-};
-use growler::wire::{CheckedSelection, ErrorCode, Request, Response};
-use growler::{object, GrowlType, Limits, Schema};
+use growler::exec::live;
+use growler::exec::{self, Ctx, DenyFields, Window};
+use growler::schema;
+use growler::server::Service;
+use growler::wire::ErrorCode;
+use growler::{object, GrowlType, Limits, Timestamp};
 
 const PULSE: &[u8] = b"ramp-pulse";
 const BOARD_TOPIC: &[u8] = b"ramp-board";
@@ -67,7 +67,7 @@ struct DelayInput {
 
 #[derive(GrowlType, Clone)]
 struct TapeLine {
-    at: i64,
+    at: Timestamp,
     text: String,
 }
 
@@ -113,13 +113,13 @@ struct Person {
 #[derive(GrowlType, Clone)]
 enum Phase {
     #[growl(name = "scheduled")]
-    Scheduled { departs: i64 },
+    Scheduled { departs: Timestamp },
     #[growl(name = "boarding")]
-    Boarding { stand: Stand, started: i64 },
+    Boarding { stand: Stand, started: Timestamp },
     #[growl(name = "airborne")]
     Airborne {
         altitude: i64,
-        eta: i64,
+        eta: Timestamp,
         position: Geo,
     },
     #[growl(name = "diverted")]
@@ -129,7 +129,7 @@ enum Phase {
         reason: String,
     },
     #[growl(name = "arrived")]
-    Arrived { actual: i64 },
+    Arrived { actual: Timestamp },
 }
 
 #[derive(GrowlType, Clone)]
@@ -137,7 +137,7 @@ enum Phase {
 struct Movement {
     #[growl(key)]
     id: i64,
-    at: i64,
+    at: Timestamp,
     note: String,
 }
 
@@ -161,7 +161,7 @@ struct Flight {
 struct Board {
     #[growl(key)]
     id: i64,
-    now: i64,
+    now: Timestamp,
 }
 
 #[derive(GrowlType, Clone)]
@@ -197,26 +197,9 @@ struct Desk;
 struct Root;
 
 #[object]
-impl Airport {
-    #[growl(wire)]
-    async fn resolve(ctx: &Ctx<'_>, id: i64) -> Result<Self, ExecError> {
-        Store::current(ctx)?.read(|data| data.airport(id)).await
-    }
-}
-
-#[object]
 impl Stand {
-    #[growl(wire)]
-    async fn resolve(ctx: &Ctx<'_>, id: i64) -> Result<Self, ExecError> {
-        Store::current(ctx)?.read(|data| data.stand_id(id)).await?;
-        Ok(Self {
-            id,
-            ..Self::default()
-        })
-    }
-
     #[growl(field, batch)]
-    async fn airport(&self, ctx: &Ctx<'_>) -> Result<Airport, ExecError> {
+    async fn airport(&self, ctx: &Ctx<'_>) -> Result<Airport, exec::Error> {
         let id = self.id;
         Store::current(ctx)?
             .read(|data| data.stand_airport(id))
@@ -226,19 +209,8 @@ impl Stand {
 
 #[object]
 impl Aircraft {
-    #[growl(wire)]
-    async fn resolve(ctx: &Ctx<'_>, id: i64) -> Result<Self, ExecError> {
-        Store::current(ctx)?
-            .read(|data| data.aircraft_id(id))
-            .await?;
-        Ok(Self {
-            id,
-            ..Self::default()
-        })
-    }
-
     #[growl(field, batch)]
-    async fn home(&self, ctx: &Ctx<'_>) -> Result<Airport, ExecError> {
+    async fn home(&self, ctx: &Ctx<'_>) -> Result<Airport, exec::Error> {
         let id = self.id;
         Store::current(ctx)?
             .read(|data| data.aircraft_home(id))
@@ -248,17 +220,8 @@ impl Aircraft {
 
 #[object]
 impl Person {
-    #[growl(wire)]
-    async fn resolve(ctx: &Ctx<'_>, id: i64) -> Result<Self, ExecError> {
-        Store::current(ctx)?.read(|data| data.person_id(id)).await?;
-        Ok(Self {
-            id,
-            ..Self::default()
-        })
-    }
-
     #[growl(field, batch)]
-    async fn base(&self, ctx: &Ctx<'_>) -> Result<Airport, ExecError> {
+    async fn base(&self, ctx: &Ctx<'_>) -> Result<Airport, exec::Error> {
         let id = self.id;
         Store::current(ctx)?.read(|data| data.person_base(id)).await
     }
@@ -266,19 +229,8 @@ impl Person {
 
 #[object]
 impl Movement {
-    #[growl(wire)]
-    async fn resolve(ctx: &Ctx<'_>, id: i64) -> Result<Self, ExecError> {
-        Store::current(ctx)?
-            .read(|data| data.movement_id(id))
-            .await?;
-        Ok(Self {
-            id,
-            ..Self::default()
-        })
-    }
-
     #[growl(field, batch)]
-    async fn flight(&self, ctx: &Ctx<'_>) -> Result<Flight, ExecError> {
+    async fn flight(&self, ctx: &Ctx<'_>) -> Result<Flight, exec::Error> {
         let id = self.id;
         Store::current(ctx)?
             .read(|data| data.movement_flight(id))
@@ -286,7 +238,7 @@ impl Movement {
     }
 
     #[growl(field, batch)]
-    async fn stand(&self, ctx: &Ctx<'_>) -> Result<Stand, ExecError> {
+    async fn stand(&self, ctx: &Ctx<'_>) -> Result<Stand, exec::Error> {
         let id = self.id;
         Store::current(ctx)?
             .read(|data| data.movement_stand(id))
@@ -296,17 +248,8 @@ impl Movement {
 
 #[object]
 impl Flight {
-    #[growl(wire)]
-    async fn resolve(ctx: &Ctx<'_>, id: i64) -> Result<Self, ExecError> {
-        Store::current(ctx)?.read(|data| data.flight_id(id)).await?;
-        Ok(Self {
-            id,
-            ..Self::default()
-        })
-    }
-
     #[growl(field, batch)]
-    async fn aircraft(&self, ctx: &Ctx<'_>) -> Result<Aircraft, ExecError> {
+    async fn aircraft(&self, ctx: &Ctx<'_>) -> Result<Aircraft, exec::Error> {
         let id = self.id;
         Store::current(ctx)?
             .read(|data| data.flight_aircraft(id))
@@ -314,7 +257,7 @@ impl Flight {
     }
 
     #[growl(field, batch)]
-    async fn origin(&self, ctx: &Ctx<'_>) -> Result<Airport, ExecError> {
+    async fn origin(&self, ctx: &Ctx<'_>) -> Result<Airport, exec::Error> {
         let id = self.id;
         Store::current(ctx)?
             .read(|data| data.flight_origin(id))
@@ -322,7 +265,7 @@ impl Flight {
     }
 
     #[growl(field, batch)]
-    async fn destination(&self, ctx: &Ctx<'_>) -> Result<Airport, ExecError> {
+    async fn destination(&self, ctx: &Ctx<'_>) -> Result<Airport, exec::Error> {
         let id = self.id;
         Store::current(ctx)?
             .read(|data| data.flight_destination(id))
@@ -330,13 +273,13 @@ impl Flight {
     }
 
     #[growl(field)]
-    async fn crew(&self, ctx: &Ctx<'_>) -> Result<Vec<Result<Person, ExecError>>, ExecError> {
+    async fn crew(&self, ctx: &Ctx<'_>) -> Result<Vec<Result<Person, exec::Error>>, exec::Error> {
         let id = self.id;
         Store::current(ctx)?.read(|data| data.crew(ctx, id)).await
     }
 
     #[growl(field)]
-    async fn movements(&self, ctx: &Ctx<'_>) -> Result<Vec<Movement>, ExecError> {
+    async fn movements(&self, ctx: &Ctx<'_>) -> Result<Vec<Movement>, exec::Error> {
         let id = self.id;
         Store::current(ctx)?
             .read(|data| data.movements(ctx, id))
@@ -346,21 +289,13 @@ impl Flight {
 
 #[object]
 impl Board {
-    #[growl(wire)]
-    async fn resolve(_ctx: &Ctx<'_>, id: i64) -> Result<Self, ExecError> {
-        Ok(Self {
-            id,
-            ..Self::default()
-        })
-    }
-
-    async fn pulse(&self, ctx: &Ctx<'_>) -> Result<i64, ExecError> {
+    async fn pulse(&self, ctx: &Ctx<'_>) -> Result<i64, exec::Error> {
         ctx.watch(PULSE);
         Ok(Store::current(ctx)?.write(|data| data.tick()).await)
     }
 
     #[growl(field, bounded = 12)]
-    async fn open(&self, ctx: &Ctx<'_>) -> Result<Vec<Flight>, ExecError> {
+    async fn open(&self, ctx: &Ctx<'_>) -> Result<Vec<Flight>, exec::Error> {
         Store::current(ctx)?.read(|data| data.open(ctx)).await
     }
 }
@@ -368,11 +303,11 @@ impl Board {
 #[object]
 impl Flights {
     #[growl(batch)]
-    async fn get(&self, ctx: &Ctx<'_>, id: i64) -> Result<Flight, ExecError> {
+    async fn get(&self, ctx: &Ctx<'_>, id: i64) -> Result<Flight, exec::Error> {
         Store::current(ctx)?.read(|data| data.flight(id)).await
     }
 
-    async fn by_ident(&self, ctx: &Ctx<'_>, ident: String) -> Result<Flight, ExecError> {
+    async fn by_ident(&self, ctx: &Ctx<'_>, ident: String) -> Result<Flight, exec::Error> {
         Store::current(ctx)?
             .read(|data| data.by_ident(&ident))
             .await
@@ -384,7 +319,7 @@ impl Flights {
         ctx: &Ctx<'_>,
         q: String,
         #[growl(default = 8)] limit: i64,
-    ) -> Result<Vec<Flight>, ExecError> {
+    ) -> Result<Vec<Flight>, exec::Error> {
         Store::current(ctx)?
             .read(|data| data.search(ctx, &q, limit))
             .await
@@ -394,12 +329,12 @@ impl Flights {
 #[object]
 impl Fleet {
     #[growl(batch)]
-    async fn get(&self, ctx: &Ctx<'_>, id: i64) -> Result<Aircraft, ExecError> {
+    async fn get(&self, ctx: &Ctx<'_>, id: i64) -> Result<Aircraft, exec::Error> {
         Store::current(ctx)?.read(|data| data.aircraft(id)).await
     }
 
     #[growl(bounded = 4)]
-    async fn types(&self, ctx: &Ctx<'_>) -> Result<Vec<TypeCard>, ExecError> {
+    async fn types(&self, ctx: &Ctx<'_>) -> Result<Vec<TypeCard>, exec::Error> {
         Store::current(ctx)?.read(|data| data.types(ctx)).await
     }
 }
@@ -407,11 +342,11 @@ impl Fleet {
 #[object]
 impl Airports {
     #[growl(batch)]
-    async fn get(&self, ctx: &Ctx<'_>, id: i64) -> Result<Airport, ExecError> {
+    async fn get(&self, ctx: &Ctx<'_>, id: i64) -> Result<Airport, exec::Error> {
         Store::current(ctx)?.read(|data| data.airport(id)).await
     }
 
-    async fn by_code(&self, ctx: &Ctx<'_>, code: String) -> Result<Airport, ExecError> {
+    async fn by_code(&self, ctx: &Ctx<'_>, code: String) -> Result<Airport, exec::Error> {
         Store::current(ctx)?.read(|data| data.by_code(&code)).await
     }
 }
@@ -419,7 +354,7 @@ impl Airports {
 #[object]
 impl People {
     #[growl(batch)]
-    async fn get(&self, ctx: &Ctx<'_>, id: i64) -> Result<Person, ExecError> {
+    async fn get(&self, ctx: &Ctx<'_>, id: i64) -> Result<Person, exec::Error> {
         Store::current(ctx)?.read(|data| data.person(id)).await
     }
 }
@@ -427,14 +362,14 @@ impl People {
 #[object]
 impl Stands {
     #[growl(batch)]
-    async fn get(&self, ctx: &Ctx<'_>, id: i64) -> Result<Stand, ExecError> {
+    async fn get(&self, ctx: &Ctx<'_>, id: i64) -> Result<Stand, exec::Error> {
         Store::current(ctx)?.read(|data| data.stand(id)).await
     }
 }
 
 #[object]
 impl Tape {
-    async fn lines(&self, ctx: &Ctx<'_>) -> Result<Vec<TapeLine>, ExecError> {
+    async fn lines(&self, ctx: &Ctx<'_>) -> Result<Vec<TapeLine>, exec::Error> {
         ctx.watch(BOARD_TOPIC);
         Store::current(ctx)?.read(|data| data.lines(ctx)).await
     }
@@ -442,22 +377,22 @@ impl Tape {
 
 #[object]
 impl Desk {
-    async fn board(&self, ctx: &Ctx<'_>) -> Result<Board, ExecError> {
+    async fn board(&self, ctx: &Ctx<'_>) -> Result<Board, exec::Error> {
         Store::current(ctx)?.read(|data| data.board()).await
     }
 
-    async fn pulse(&self, ctx: &Ctx<'_>) -> Result<i64, ExecError> {
+    async fn pulse(&self, ctx: &Ctx<'_>) -> Result<i64, exec::Error> {
         ctx.watch(PULSE);
         Ok(Store::current(ctx)?.write(|data| data.tick()).await)
     }
 
-    async fn changed(&self, ctx: &Ctx<'_>) -> Result<i64, ExecError> {
+    async fn changed(&self, ctx: &Ctx<'_>) -> Result<i64, exec::Error> {
         ctx.watch(BOARD_TOPIC);
         Ok(Store::current(ctx)?.read(|data| data.revision).await)
     }
 
     #[growl(mutate)]
-    async fn file_delay(&self, ctx: &Ctx<'_>, input: DelayInput) -> Result<Flight, ExecError> {
+    async fn file_delay(&self, ctx: &Ctx<'_>, input: DelayInput) -> Result<Flight, exec::Error> {
         Store::current(ctx)?
             .write(|data| data.file_delay(input))
             .await
@@ -469,7 +404,7 @@ impl Desk {
         ctx: &Ctx<'_>,
         flight_id: i64,
         stand_id: i64,
-    ) -> Result<Flight, ExecError> {
+    ) -> Result<Flight, exec::Error> {
         Store::current(ctx)?
             .write(|data| data.assign_stand(flight_id, stand_id))
             .await
@@ -510,15 +445,11 @@ impl Root {
 /// In-memory ramp. Methods load one row. The executor walks the selection.
 pub struct Tower {
     store: Arc<Store>,
-    schema: Schema,
-    idempotency: MemoryIdempotency,
-    notifier: MemoryNotifier,
-    config: ExecConfig,
+    notifier: live::Memory,
 }
 
 struct Store {
     data: Mutex<Data>,
-    reads: std::sync::atomic::AtomicU32,
 }
 
 struct Data {
@@ -533,7 +464,7 @@ struct Data {
     revision: i64,
     now: i64,
     next_movement: i64,
-    notifier: MemoryNotifier,
+    notifier: live::Memory,
 }
 
 #[derive(Clone)]
@@ -601,100 +532,45 @@ struct MovementRow {
 
 impl Tower {
     pub fn sample() -> Self {
-        let notifier = MemoryNotifier::new();
-        let schema = growler::registered_schema(&Limits::new()).expect("code-first schema");
+        let notifier = live::Memory::new();
         Self {
             store: Arc::new(Store {
                 data: Mutex::new(Data::sample(notifier.clone())),
-                reads: std::sync::atomic::AtomicU32::new(0),
             }),
-            schema,
-            idempotency: MemoryIdempotency::default(),
             notifier,
-            config: ExecConfig::default(),
         }
     }
 
-    pub fn max_invocations(&self) -> u32 {
-        self.config.max_invocations
-    }
-
-    pub fn notifier(&self) -> MemoryNotifier {
+    pub fn notifier(&self) -> live::Memory {
         self.notifier.clone()
-    }
-
-    pub fn schema(&self) -> &Schema {
-        &self.schema
     }
 
     pub async fn nudge(&self) {
         self.store.write(Data::nudge).await;
     }
 
-    pub async fn run(
-        &self,
-        request: &Request,
-        checked: &CheckedSelection,
-        identity: &Identity,
-        budget: &std::sync::Arc<growler::exec::Budget>,
-    ) -> (Response, Vec<Vec<u8>>) {
-        let mut engine = Engine::new(
-            self.schema.clone(),
-            Gate(Arc::clone(&self.store)),
-            DenyFields::new(["manifest", "certificate"]),
-            self.idempotency.clone(),
-            self.config,
-        );
-        let response = engine.execute(request, checked, identity, budget).await;
-        (response, engine.topics().to_vec())
+    /// What the server runs: the `#[object]` impls of this file, the store as
+    /// request data, and an authorizer that hides two fields from everyone.
+    pub fn service(&self) -> Result<Service<DenyFields>, schema::Error> {
+        Ok(Service::registered(&Limits::new())?
+            .with_data(Arc::clone(&self.store))
+            .with_authorizer(DenyFields::new(["manifest", "certificate"])))
     }
 }
 
 impl Store {
-    fn current(ctx: &Ctx<'_>) -> Result<Arc<Self>, ExecError> {
+    fn current(ctx: &Ctx<'_>) -> Result<Arc<Self>, exec::Error> {
         ctx.data()
     }
 
     async fn read<T>(&self, body: impl FnOnce(&Data) -> T) -> T {
-        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let data = self.data.lock().await;
         body(&data)
-    }
-
-    #[allow(dead_code)]
-    pub fn reads(&self) -> u32 {
-        self.reads.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     async fn write<T>(&self, body: impl FnOnce(&mut Data) -> T) -> T {
         let mut data = self.data.lock().await;
         body(&mut data)
-    }
-}
-
-struct Gate(Arc<Store>);
-
-impl Resolve for Gate {
-    async fn resolve(&mut self, call: &FieldCall) -> Result<growler::exec::Output, ExecError> {
-        let store = Arc::clone(&self.0);
-        growler::exec::scope(vec![store], growler::exec::dispatch(call)).await
-    }
-
-    async fn resolve_batch(
-        &mut self,
-        calls: &[FieldCall],
-    ) -> Vec<Result<growler::exec::Output, ExecError>> {
-        let store = Arc::clone(&self.0);
-        // One store lock for the group. `@batch` does not generate a loader;
-        // this is the embedder's batch function.
-        store
-            .read(|data| {
-                calls
-                    .iter()
-                    .map(|call| data.batch_output(call))
-                    .collect::<Vec<_>>()
-            })
-            .await
     }
 }
 
@@ -770,7 +646,7 @@ impl MovementRow {
 }
 
 impl Data {
-    fn sample(notifier: MemoryNotifier) -> Self {
+    fn sample(notifier: live::Memory) -> Self {
         Self {
             airports: vec![
                 Airport::row(1, "SFO", "San Francisco", "fog", 12, 400),
@@ -903,10 +779,10 @@ impl Data {
         }
     }
 
-    fn board(&self) -> Result<Board, ExecError> {
+    fn board(&self) -> Result<Board, exec::Error> {
         Ok(Board {
             id: BOARD_ID,
-            now: self.now,
+            now: Timestamp(self.now),
         })
     }
 
@@ -915,7 +791,7 @@ impl Data {
         self.pulse
     }
 
-    fn open(&self, ctx: &Ctx<'_>) -> Result<Vec<Flight>, ExecError> {
+    fn open(&self, ctx: &Ctx<'_>) -> Result<Vec<Flight>, exec::Error> {
         self.charge(ctx, self.flights.len() as u32)?;
         let items = self
             .flights
@@ -925,7 +801,7 @@ impl Data {
         Ok(items)
     }
 
-    fn flight(&self, id: i64) -> Result<Flight, ExecError> {
+    fn flight(&self, id: i64) -> Result<Flight, exec::Error> {
         let row = self.flight_row(id)?;
         Ok(Flight {
             id: row.id,
@@ -939,7 +815,7 @@ impl Data {
         })
     }
 
-    fn by_ident(&self, ident: &str) -> Result<Flight, ExecError> {
+    fn by_ident(&self, ident: &str) -> Result<Flight, exec::Error> {
         let id = self
             .flights
             .iter()
@@ -949,20 +825,20 @@ impl Data {
         self.flight(id)
     }
 
-    fn search(&self, ctx: &Ctx<'_>, q: &str, limit: i64) -> Result<Vec<Flight>, ExecError> {
+    fn search(&self, ctx: &Ctx<'_>, q: &str, limit: i64) -> Result<Vec<Flight>, exec::Error> {
         if limit < 0 {
-            return Err(ExecError::new(ErrorCode::BadRequest, "limit"));
+            return Err(exec::Error::new(ErrorCode::BadRequest, "limit"));
         }
         self.charge(ctx, self.flights.len() as u32)?;
         // A wire window is applied once by the engine. `limit` only caps the
         // full result when the caller did not send `$at` / `$slice`.
         let cap = match ctx.window() {
-            Window::At(_) | Window::Slice { .. } => LIST_BOUND,
-            Window::All { bound } => usize::try_from(limit)
+            Some(Window::At(_) | Window::Slice(_)) => LIST_BOUND,
+            Some(Window::All { bound }) => usize::try_from(limit)
                 .unwrap_or(0)
                 .min(usize::try_from(bound).unwrap_or(0))
                 .min(LIST_BOUND),
-            Window::Scalar => 0,
+            None => 0,
         };
         let items = self
             .flights
@@ -974,7 +850,7 @@ impl Data {
         Ok(items)
     }
 
-    fn aircraft(&self, id: i64) -> Result<Aircraft, ExecError> {
+    fn aircraft(&self, id: i64) -> Result<Aircraft, exec::Error> {
         self.aircraft
             .iter()
             .find(|row| row.aircraft.id == id)
@@ -982,7 +858,7 @@ impl Data {
             .ok_or_else(|| Data::missing("aircraft"))
     }
 
-    fn types(&self, ctx: &Ctx<'_>) -> Result<Vec<TypeCard>, ExecError> {
+    fn types(&self, ctx: &Ctx<'_>) -> Result<Vec<TypeCard>, exec::Error> {
         self.charge(ctx, self.aircraft.len() as u32)?;
         let mut seen = Vec::new();
         for row in &self.aircraft {
@@ -997,7 +873,7 @@ impl Data {
         Ok(seen)
     }
 
-    fn airport(&self, id: i64) -> Result<Airport, ExecError> {
+    fn airport(&self, id: i64) -> Result<Airport, exec::Error> {
         self.airports
             .iter()
             .find(|row| row.id == id)
@@ -1005,7 +881,7 @@ impl Data {
             .ok_or_else(|| Data::missing("airport"))
     }
 
-    fn by_code(&self, code: &str) -> Result<Airport, ExecError> {
+    fn by_code(&self, code: &str) -> Result<Airport, exec::Error> {
         self.airports
             .iter()
             .find(|row| row.code == code)
@@ -1013,7 +889,7 @@ impl Data {
             .ok_or_else(|| Data::missing("airport"))
     }
 
-    fn person(&self, id: i64) -> Result<Person, ExecError> {
+    fn person(&self, id: i64) -> Result<Person, exec::Error> {
         self.people
             .iter()
             .find(|row| row.person.id == id)
@@ -1021,16 +897,16 @@ impl Data {
             .ok_or_else(|| Data::missing("person"))
     }
 
-    fn stand(&self, id: i64) -> Result<Stand, ExecError> {
+    fn stand(&self, id: i64) -> Result<Stand, exec::Error> {
         Ok(self.stand_row(id)?.stand.clone())
     }
 
-    fn stand_airport(&self, id: i64) -> Result<Airport, ExecError> {
+    fn stand_airport(&self, id: i64) -> Result<Airport, exec::Error> {
         let airport_id = self.stand_row(id)?.airport_id;
         self.airport(airport_id)
     }
 
-    fn aircraft_home(&self, id: i64) -> Result<Airport, ExecError> {
+    fn aircraft_home(&self, id: i64) -> Result<Airport, exec::Error> {
         let home_id = self
             .aircraft
             .iter()
@@ -1040,7 +916,7 @@ impl Data {
         self.airport(home_id)
     }
 
-    fn person_base(&self, id: i64) -> Result<Airport, ExecError> {
+    fn person_base(&self, id: i64) -> Result<Airport, exec::Error> {
         let base_id = self
             .people
             .iter()
@@ -1050,32 +926,36 @@ impl Data {
         self.airport(base_id)
     }
 
-    fn movement_flight(&self, id: i64) -> Result<Flight, ExecError> {
+    fn movement_flight(&self, id: i64) -> Result<Flight, exec::Error> {
         let flight_id = self.movement_row(id)?.flight_id;
         self.flight(flight_id)
     }
 
-    fn movement_stand(&self, id: i64) -> Result<Stand, ExecError> {
+    fn movement_stand(&self, id: i64) -> Result<Stand, exec::Error> {
         let stand_id = self.movement_row(id)?.stand_id;
         self.stand(stand_id)
     }
 
-    fn flight_aircraft(&self, id: i64) -> Result<Aircraft, ExecError> {
+    fn flight_aircraft(&self, id: i64) -> Result<Aircraft, exec::Error> {
         let aircraft_id = self.flight_row(id)?.aircraft_id;
         self.aircraft(aircraft_id)
     }
 
-    fn flight_origin(&self, id: i64) -> Result<Airport, ExecError> {
+    fn flight_origin(&self, id: i64) -> Result<Airport, exec::Error> {
         let origin_id = self.flight_row(id)?.origin_id;
         self.airport(origin_id)
     }
 
-    fn flight_destination(&self, id: i64) -> Result<Airport, ExecError> {
+    fn flight_destination(&self, id: i64) -> Result<Airport, exec::Error> {
         let destination_id = self.flight_row(id)?.destination_id;
         self.airport(destination_id)
     }
 
-    fn crew(&self, ctx: &Ctx<'_>, id: i64) -> Result<Vec<Result<Person, ExecError>>, ExecError> {
+    fn crew(
+        &self,
+        ctx: &Ctx<'_>,
+        id: i64,
+    ) -> Result<Vec<Result<Person, exec::Error>>, exec::Error> {
         let slots = self.flight_row(id)?.crew.clone();
         let slots = self.page(ctx, slots)?;
         Ok(slots
@@ -1084,7 +964,7 @@ impl Data {
             .collect())
     }
 
-    fn movements(&self, ctx: &Ctx<'_>, id: i64) -> Result<Vec<Movement>, ExecError> {
+    fn movements(&self, ctx: &Ctx<'_>, id: i64) -> Result<Vec<Movement>, exec::Error> {
         let _ = self.flight_row(id)?;
         let rows = self
             .movements
@@ -1092,20 +972,20 @@ impl Data {
             .filter(|row| row.flight_id == id)
             .map(|row| Movement {
                 id: row.id,
-                at: row.at,
+                at: Timestamp(row.at),
                 note: row.note.clone(),
             })
             .collect();
         self.page(ctx, rows)
     }
 
-    fn lines(&self, ctx: &Ctx<'_>) -> Result<Vec<TapeLine>, ExecError> {
+    fn lines(&self, ctx: &Ctx<'_>) -> Result<Vec<TapeLine>, exec::Error> {
         self.page(ctx, self.tape.clone())
     }
 
-    fn file_delay(&mut self, input: DelayInput) -> Result<Flight, ExecError> {
+    fn file_delay(&mut self, input: DelayInput) -> Result<Flight, exec::Error> {
         if input.minutes <= 0 || input.minutes > 24 * 60 {
-            return Err(ExecError::new(ErrorCode::BadRequest, "minutes"));
+            return Err(exec::Error::new(ErrorCode::BadRequest, "minutes"));
         }
         let flight_id = input.flight_id;
         let delta = input.minutes.saturating_mul(MINUTE);
@@ -1113,7 +993,7 @@ impl Data {
             let row = self.flight_mut(flight_id)?;
             match &mut row.phase {
                 PhaseKind::Arrived { .. } => {
-                    return Err(ExecError::new(ErrorCode::Conflict, "arrived"));
+                    return Err(exec::Error::new(ErrorCode::Conflict, "arrived"));
                 }
                 PhaseKind::Scheduled { departs } => *departs = departs.saturating_add(delta),
                 PhaseKind::Airborne { eta, .. } => *eta = eta.saturating_add(delta),
@@ -1130,19 +1010,19 @@ impl Data {
         self.flight(flight_id)
     }
 
-    fn assign_stand(&mut self, flight_id: i64, stand_id: i64) -> Result<Flight, ExecError> {
+    fn assign_stand(&mut self, flight_id: i64, stand_id: i64) -> Result<Flight, exec::Error> {
         let stand = self.stand_row(stand_id)?;
         let code = stand.stand.code.clone();
         let airport_id = stand.airport_id;
         let origin = self.flight_row(flight_id)?.origin_id;
         if airport_id != origin {
-            return Err(ExecError::new(ErrorCode::Conflict, "stand"));
+            return Err(exec::Error::new(ErrorCode::Conflict, "stand"));
         }
         {
             let row = self.flight_mut(flight_id)?;
             match &mut row.phase {
                 PhaseKind::Boarding { stand_id: slot, .. } => *slot = stand_id,
-                _ => return Err(ExecError::new(ErrorCode::Conflict, "phase")),
+                _ => return Err(exec::Error::new(ErrorCode::Conflict, "phase")),
             }
         }
         self.push_movement(flight_id, stand_id, format!("stand {code}"));
@@ -1259,12 +1139,14 @@ impl Data {
         true
     }
 
-    fn phase(&self, phase: &PhaseKind) -> Result<Phase, ExecError> {
+    fn phase(&self, phase: &PhaseKind) -> Result<Phase, exec::Error> {
         match phase {
-            PhaseKind::Scheduled { departs } => Ok(Phase::Scheduled { departs: *departs }),
+            PhaseKind::Scheduled { departs } => Ok(Phase::Scheduled {
+                departs: Timestamp(*departs),
+            }),
             PhaseKind::Boarding { stand_id, started } => Ok(Phase::Boarding {
                 stand: self.stand(*stand_id)?,
-                started: *started,
+                started: Timestamp(*started),
             }),
             PhaseKind::Airborne {
                 altitude,
@@ -1272,14 +1154,16 @@ impl Data {
                 position,
             } => Ok(Phase::Airborne {
                 altitude: *altitude,
-                eta: *eta,
+                eta: Timestamp(*eta),
                 position: position.clone(),
             }),
             PhaseKind::Diverted { airport_id, reason } => Ok(Phase::Diverted {
                 r#to: self.airport(*airport_id)?,
                 reason: reason.clone(),
             }),
-            PhaseKind::Arrived { actual } => Ok(Phase::Arrived { actual: *actual }),
+            PhaseKind::Arrived { actual } => Ok(Phase::Arrived {
+                actual: Timestamp(*actual),
+            }),
         }
     }
 
@@ -1303,14 +1187,14 @@ impl Data {
         })
     }
 
-    fn person_slot(&self, id: Option<i64>) -> Result<Person, ExecError> {
+    fn person_slot(&self, id: Option<i64>) -> Result<Person, exec::Error> {
         let Some(id) = id else {
             return Err(Data::missing("person"));
         };
         self.person(id)
     }
 
-    fn stand_for(&self, flight_id: i64) -> Result<i64, ExecError> {
+    fn stand_for(&self, flight_id: i64) -> Result<i64, exec::Error> {
         if let PhaseKind::Boarding { stand_id, .. } = self.flight_row(flight_id)?.phase {
             return Ok(stand_id);
         }
@@ -1331,7 +1215,13 @@ impl Data {
     }
 
     fn record(&mut self, text: String) {
-        self.tape.insert(0, TapeLine { at: self.now, text });
+        self.tape.insert(
+            0,
+            TapeLine {
+                at: Timestamp(self.now),
+                text,
+            },
+        );
         self.tape.truncate(40);
     }
 
@@ -1340,172 +1230,80 @@ impl Data {
         self.notifier.notify(BOARD_TOPIC);
     }
 
-    fn flight_id(&self, id: i64) -> Result<i64, ExecError> {
-        let _ = self.flight_row(id)?;
-        Ok(id)
-    }
-
-    fn stand_id(&self, id: i64) -> Result<i64, ExecError> {
-        let _ = self.stand_row(id)?;
-        Ok(id)
-    }
-
-    fn aircraft_id(&self, id: i64) -> Result<i64, ExecError> {
-        let _ = self.aircraft(id)?;
-        Ok(id)
-    }
-
-    fn person_id(&self, id: i64) -> Result<i64, ExecError> {
-        let _ = self.person(id)?;
-        Ok(id)
-    }
-
-    fn movement_id(&self, id: i64) -> Result<i64, ExecError> {
-        let _ = self.movement_row(id)?;
-        Ok(id)
-    }
-
-    fn flight_row(&self, id: i64) -> Result<&FlightRow, ExecError> {
+    fn flight_row(&self, id: i64) -> Result<&FlightRow, exec::Error> {
         self.flights
             .iter()
             .find(|row| row.id == id)
             .ok_or_else(|| Data::missing("flight"))
     }
 
-    fn flight_mut(&mut self, id: i64) -> Result<&mut FlightRow, ExecError> {
+    fn flight_mut(&mut self, id: i64) -> Result<&mut FlightRow, exec::Error> {
         self.flights
             .iter_mut()
             .find(|row| row.id == id)
             .ok_or_else(|| Data::missing("flight"))
     }
 
-    fn stand_row(&self, id: i64) -> Result<&StandRow, ExecError> {
+    fn stand_row(&self, id: i64) -> Result<&StandRow, exec::Error> {
         self.stands
             .iter()
             .find(|row| row.stand.id == id)
             .ok_or_else(|| Data::missing("stand"))
     }
 
-    fn movement_row(&self, id: i64) -> Result<&MovementRow, ExecError> {
+    fn movement_row(&self, id: i64) -> Result<&MovementRow, exec::Error> {
         self.movements
             .iter()
             .find(|row| row.id == id)
             .ok_or_else(|| Data::missing("movement"))
     }
 
-    /// Window an unbounded list. `@bounded` lists return the full result; the engine applies `$at` / `$slice` once.
-    fn page<T>(&self, ctx: &Ctx<'_>, items: Vec<T>) -> Result<Vec<T>, ExecError> {
-        self.charge_window(ctx)?;
-        let (start, end) = Self::bounds(ctx.window(), items.len())?;
-        Ok(items.into_iter().skip(start).take(end - start).collect())
+    /// The window of an unbounded list: the resolver hands back that and no
+    /// more. A `@bounded` list is returned whole; the engine applies `$at` /
+    /// `$slice` once.
+    fn page<T>(&self, ctx: &Ctx<'_>, items: Vec<T>) -> Result<Vec<T>, exec::Error> {
+        let window = ctx
+            .window()
+            .ok_or_else(|| exec::Error::new(ErrorCode::Internal, "list window"))?;
+        self.charge(ctx, u32::try_from(window.limit()).unwrap_or(u32::MAX))?;
+        Ok(window.of(items))
     }
 
-    fn charge(&self, ctx: &Ctx<'_>, rows: u32) -> Result<(), ExecError> {
+    fn charge(&self, ctx: &Ctx<'_>, rows: u32) -> Result<(), exec::Error> {
         if rows == 0 {
             return Ok(());
         }
         ctx.spend(rows)
     }
 
-    fn batch_output(&self, call: &FieldCall) -> Result<Output, ExecError> {
-        let entity_id = match call.parent() {
-            Parent::Entity { id, .. } => id.as_int(),
-            Parent::Scope(_) | Parent::Root => call.arg("id").and_then(|value| value.as_int()),
-        };
-        let id = entity_id.unwrap_or(0);
-        let ty = match call.parent() {
-            Parent::Scope(ty) | Parent::Entity { ty, .. } => ty.as_str(),
-            Parent::Root => "",
-        };
-        match (ty, call.field_name()) {
-            ("Flights", "get") => Ok(Fill::fill(&self.flight(id)?)),
-            ("Fleet", "get") => Ok(Fill::fill(&self.aircraft(id)?)),
-            ("Airports", "get") => Ok(Fill::fill(&self.airport(id)?)),
-            ("People", "get") => Ok(Fill::fill(&self.person(id)?)),
-            ("Stands", "get") => Ok(Fill::fill(&self.stand(id)?)),
-            ("Flight", "origin") => Ok(Fill::fill(&self.flight_origin(id)?)),
-            ("Flight", "destination") => Ok(Fill::fill(&self.flight_destination(id)?)),
-            ("Flight", "aircraft") => Ok(Fill::fill(&self.flight_aircraft(id)?)),
-            ("Movement", "stand") => Ok(Fill::fill(&self.movement_stand(id)?)),
-            ("Movement", "flight") => Ok(Fill::fill(&self.movement_flight(id)?)),
-            ("Stand", "airport") => Ok(Fill::fill(&self.stand_airport(id)?)),
-            ("Aircraft", "home") => Ok(Fill::fill(&self.aircraft_home(id)?)),
-            ("Person", "base") => Ok(Fill::fill(&self.person_base(id)?)),
-            _ => Err(ExecError::new(
-                ErrorCode::Internal,
-                "batch field is not loaded in one read",
-            )),
-        }
-    }
-
-    fn charge_window(&self, ctx: &Ctx<'_>) -> Result<(), ExecError> {
-        let rows = match ctx.window() {
-            Window::At(_) => 1,
-            Window::Slice { start, end } => {
-                u32::try_from(end.saturating_sub(start)).unwrap_or(u32::MAX)
-            }
-            Window::All { bound } => bound,
-            Window::Scalar => 0,
-        };
-        self.charge(ctx, rows)
-    }
-
-    fn missing(what: &'static str) -> ExecError {
-        ExecError::new(ErrorCode::NotFound, what)
-    }
-
-    fn bounds(window: Window, len: usize) -> Result<(usize, usize), ExecError> {
-        match window {
-            Window::At(index) => {
-                let index = usize::try_from(index).unwrap_or(usize::MAX);
-                if index >= len {
-                    return Ok((0, 0));
-                }
-                Ok((index, index + 1))
-            }
-            Window::Slice { start, end } => {
-                let start = usize::try_from(start).unwrap_or(usize::MAX);
-                let end = usize::try_from(end).unwrap_or(usize::MAX);
-                if start >= len || start >= end {
-                    return Ok((0, 0));
-                }
-                Ok((start, end.min(len)))
-            }
-            Window::All { bound } => {
-                if len > usize::try_from(bound).unwrap_or(usize::MAX) {
-                    return Err(ExecError::new(ErrorCode::Internal, "bounded list"));
-                }
-                Ok((0, len))
-            }
-            Window::Scalar => Err(ExecError::new(ErrorCode::Internal, "list window")),
-        }
+    fn missing(what: &'static str) -> exec::Error {
+        exec::Error::new(ErrorCode::NotFound, what)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use growler::exec::{Budget, Caller, Identity};
+    use growler::server::Execute;
 
     #[test]
     fn code_first_schema_parses() {
-        let source = growler::exec::schema_source();
+        let source = growler::Schema::registered_source().expect("registration");
         assert!(source.contains("fileDelay"), "{source}");
         assert!(source.contains("@mutate"), "{source}");
         assert!(source.contains("@batch"), "{source}");
         assert!(source.contains("$root"), "{source}");
-        growler::registered_schema(&Limits::new())
+        assert!(source.contains("departs: timestamp"), "{source}");
+        growler::Schema::registered(&Limits::new())
             .unwrap_or_else(|error| panic!("{error}\n{source}"));
     }
 
     #[tokio::test]
     async fn bounded_windows_are_applied_once() {
         let tower = Tower::sample();
-        let identity = Identity::Caller(growler::exec::Caller::new("example").unwrap());
-        let budget = growler::exec::Budget::new(tower.max_invocations());
         let search = run_json(
             &tower,
-            &identity,
-            &budget,
             r#"{
                 "v": 1,
                 "id": "slice",
@@ -1526,8 +1324,6 @@ mod tests {
         assert!(!search.contains("UA100"), "{search}");
         let open = run_json(
             &tower,
-            &identity,
-            &budget,
             r#"{
                 "v": 1,
                 "id": "open",
@@ -1546,34 +1342,60 @@ mod tests {
         assert!(!open.contains("UA100"), "{open}");
     }
 
-    async fn run_json(
-        tower: &Tower,
-        identity: &Identity,
-        budget: &std::sync::Arc<growler::exec::Budget>,
-        json: &str,
-    ) -> String {
+    /// A field resolver gets the record its parent returned. Nothing is loaded twice.
+    #[tokio::test]
+    async fn field_resolvers_run_on_the_parent_record() {
+        let tower = Tower::sample();
+        let flight = run_json(
+            &tower,
+            r#"{
+                "v": 1,
+                "id": "flight",
+                "$root": {
+                    "flights": {
+                        "get": {
+                            "$args": { "id": 1 },
+                            "ident": true,
+                            "origin": { "code": true },
+                            "destination": { "code": true },
+                            "aircraft": { "tail": true, "home": { "code": true } },
+                            "phase": { "boarding": { "stand": { "code": true, "airport": { "code": true } } } }
+                        }
+                    }
+                }
+            }"#,
+        )
+        .await;
+        for expected in ["UA100", "SFO", "JFK", "N12345", "A12"] {
+            assert!(flight.contains(expected), "{expected}: {flight}");
+        }
+        assert!(!flight.contains("Error"), "{flight}");
+    }
+
+    async fn run_json(tower: &Tower, json: &str) -> String {
+        let service = tower.service().unwrap();
         let codec = growler::wire::Codec::new(Limits::new());
         let value = json_wire(&serde_json::from_str(json).unwrap());
         let bytes = codec.encode_value(&value).unwrap();
         let request = codec.decode_request(&bytes).unwrap();
-        let checked = growler::wire::SelectionChecker::new(tower.schema())
+        let checked = growler::wire::selection::Checker::new(service.schema())
             .check(&request)
             .unwrap();
-        let (response, _) = tower.run(&request, &checked, identity, budget).await;
+        let identity = Identity::Caller(Caller::new("example").unwrap());
+        let budget = Budget::new(service.config().max_invocations);
+        let (response, _) = service.call(&checked, &identity, &budget).await;
         format!("{:?}", response.data())
     }
 
-    fn json_wire(value: &serde_json::Value) -> growler::wire::WireValue {
-        use growler::wire::WireValue;
+    fn json_wire(value: &serde_json::Value) -> growler::wire::Value {
+        use growler::wire::Value;
         match value {
-            serde_json::Value::Null => WireValue::Null,
-            serde_json::Value::Bool(value) => WireValue::Bool(*value),
-            serde_json::Value::Number(value) => WireValue::Int(value.as_i64().unwrap()),
-            serde_json::Value::String(value) => WireValue::Text(value.clone()),
-            serde_json::Value::Array(items) => {
-                WireValue::Array(items.iter().map(json_wire).collect())
-            }
-            serde_json::Value::Object(map) => WireValue::Map(
+            serde_json::Value::Null => Value::Null,
+            serde_json::Value::Bool(value) => Value::Bool(*value),
+            serde_json::Value::Number(value) => Value::Int(value.as_i64().unwrap()),
+            serde_json::Value::String(value) => Value::Text(value.clone()),
+            serde_json::Value::Array(items) => Value::Array(items.iter().map(json_wire).collect()),
+            serde_json::Value::Object(map) => Value::Map(
                 map.iter()
                     .map(|(key, value)| (key.clone(), json_wire(value)))
                     .collect(),

@@ -1,0 +1,5 @@
+error: `bounded` does not go on a variant, which takes: name
+ --> tests/ui/misplaced_on_variant.rs:5:13
+  |
+5 |     #[growl(bounded = 2)]
+  |             ^^^^^^^

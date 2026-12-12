@@ -1,6 +1,6 @@
 use std::{path::Path, process::Command, time::Duration};
 
-use growler::{wire::Codec, Limits, WireValue};
+use growler::{wire::Codec, Limits, Value};
 use growler_example::Server;
 
 struct Client {
@@ -48,7 +48,7 @@ impl Client {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn code_first_tower_over_http() {
-    let server = Server::bind("127.0.0.1:0".parse().unwrap(), "example".into())
+    let server = Server::sample("127.0.0.1:0".parse().unwrap(), "example".into())
         .await
         .unwrap();
     let url = format!("http://{}", server.address());
@@ -103,6 +103,7 @@ async fn code_first_tower_over_http() {
         .arg("js/call-tower.mjs")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .env("GROWLER_URL", format!("{url}/growler"))
+        .env("GROWLER_TEST_WRITES", "1")
         .output()
         .expect("node client");
     assert!(
@@ -169,38 +170,38 @@ async fn live_posts_do_not_stall_a_unary_call() {
         .build()
         .unwrap();
     let codec = Codec::new(Limits::new());
-    let live = |id: &str, root: WireValue| {
+    let live = |id: &str, root: Value| {
         codec
-            .encode_value(&WireValue::Map(vec![
-                ("v".into(), WireValue::Int(1)),
-                ("id".into(), WireValue::Text(id.into())),
-                ("live".into(), WireValue::Bool(true)),
+            .encode_value(&Value::Map(vec![
+                ("v".into(), Value::Int(1)),
+                ("id".into(), Value::Text(id.into())),
+                ("live".into(), Value::Bool(true)),
                 ("$root".into(), root),
             ]))
             .unwrap()
     };
     let desk = live(
         "desk",
-        WireValue::Map(vec![(
+        Value::Map(vec![(
             "desk".into(),
-            WireValue::Map(vec![
-                ("pulse".into(), WireValue::Bool(true)),
-                ("changed".into(), WireValue::Bool(true)),
+            Value::Map(vec![
+                ("pulse".into(), Value::Bool(true)),
+                ("changed".into(), Value::Bool(true)),
             ]),
         )]),
     );
     let tape = live(
         "tape",
-        WireValue::Map(vec![(
+        Value::Map(vec![(
             "tape".into(),
-            WireValue::Map(vec![(
+            Value::Map(vec![(
                 "lines".into(),
-                WireValue::Map(vec![
+                Value::Map(vec![
                     (
                         "$slice".into(),
-                        WireValue::Array(vec![WireValue::Int(0), WireValue::Int(3)]),
+                        Value::Array(vec![Value::Int(0), Value::Int(3)]),
                     ),
-                    ("text".into(), WireValue::Bool(true)),
+                    ("text".into(), Value::Bool(true)),
                 ]),
             )]),
         )]),
@@ -249,7 +250,7 @@ async fn playground_uses_the_example_key() {
         .await
         .unwrap();
     assert!(client.contains("export class Cbor"));
-    server.shutdown().await;
+    server.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -260,15 +261,15 @@ async fn shutdown_ends_an_open_live_post() {
     let url = format!("http://{}/growler", server.address());
     let codec = Codec::new(Limits::new());
     let body = codec
-        .encode_value(&WireValue::Map(vec![
-            ("v".into(), WireValue::Int(1)),
-            ("id".into(), WireValue::Text("stop".into())),
-            ("live".into(), WireValue::Bool(true)),
+        .encode_value(&Value::Map(vec![
+            ("v".into(), Value::Int(1)),
+            ("id".into(), Value::Text("stop".into())),
+            ("live".into(), Value::Bool(true)),
             (
                 "$root".into(),
-                WireValue::Map(vec![(
+                Value::Map(vec![(
                     "desk".into(),
-                    WireValue::Map(vec![("pulse".into(), WireValue::Bool(true))]),
+                    Value::Map(vec![("pulse".into(), Value::Bool(true))]),
                 )]),
             ),
         ]))
@@ -286,16 +287,14 @@ async fn shutdown_ends_an_open_live_post() {
     assert!(ended.is_ok(), "shutdown hung on an open live post");
 }
 
-fn json_to_wire(value: &serde_json::Value) -> WireValue {
+fn json_to_wire(value: &serde_json::Value) -> Value {
     match value {
-        serde_json::Value::Null => WireValue::Null,
-        serde_json::Value::Bool(value) => WireValue::Bool(*value),
-        serde_json::Value::Number(value) => WireValue::Int(value.as_i64().unwrap()),
-        serde_json::Value::String(value) => WireValue::Text(value.clone()),
-        serde_json::Value::Array(items) => {
-            WireValue::Array(items.iter().map(json_to_wire).collect())
-        }
-        serde_json::Value::Object(entries) => WireValue::Map(
+        serde_json::Value::Null => Value::Null,
+        serde_json::Value::Bool(value) => Value::Bool(*value),
+        serde_json::Value::Number(value) => Value::Int(value.as_i64().unwrap()),
+        serde_json::Value::String(value) => Value::Text(value.clone()),
+        serde_json::Value::Array(items) => Value::Array(items.iter().map(json_to_wire).collect()),
+        serde_json::Value::Object(entries) => Value::Map(
             entries
                 .iter()
                 .map(|(key, value)| (key.clone(), json_to_wire(value)))
@@ -304,19 +303,19 @@ fn json_to_wire(value: &serde_json::Value) -> WireValue {
     }
 }
 
-fn render(value: &WireValue) -> String {
+fn render(value: &Value) -> String {
     match value {
-        WireValue::Null => "null".into(),
-        WireValue::Bool(value) => value.to_string(),
-        WireValue::Int(value) => value.to_string(),
-        WireValue::Float(value) => value.to_string(),
-        WireValue::Text(value) => format!("\"{value}\""),
-        WireValue::Bytes(value) => format!("bytes({})", value.len()),
-        WireValue::Array(items) => format!(
+        Value::Null => "null".into(),
+        Value::Bool(value) => value.to_string(),
+        Value::Int(value) => value.to_string(),
+        Value::Float(value) => value.to_string(),
+        Value::Text(value) => format!("\"{value}\""),
+        Value::Bytes(value) => format!("bytes({})", value.len()),
+        Value::Array(items) => format!(
             "[{}]",
             items.iter().map(render).collect::<Vec<_>>().join(", ")
         ),
-        WireValue::Map(entries) => format!(
+        Value::Map(entries) => format!(
             "{{{}}}",
             entries
                 .iter()

@@ -1,0 +1,5 @@
+error: `mutate` does not go on an argument, which takes: name, default
+ --> tests/ui/misplaced_on_argument.rs:7:34
+  |
+7 |     async fn rows(&self, #[growl(mutate)] limit: i64) -> i64 {
+  |                                  ^^^^^^

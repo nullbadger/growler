@@ -1,3 +1,4 @@
+import assert from "node:assert/strict"
 import { Wire } from "./client.js"
 
 const url = process.env.GROWLER_URL
@@ -6,7 +7,11 @@ if (!url) {
   process.exit(1)
 }
 
-const wire = new Wire({ url, headers: { "x-api-key": "example" } })
+let posts = 0
+const wire = new Wire({ url, timeoutMs: 5000, headers() {
+  posts++
+  return { "x-api-key": "example" }
+} })
 const phase = {
   $on: {
     scheduled: { departs: true },
@@ -50,5 +55,59 @@ if (!ok) {
     value instanceof Uint8Array ? { bytes: value.byteLength } : value
   )))
   process.exit(1)
+}
+// The oracle is the same Rust server answering each read on its own. Compare
+// both orders, including rejected leaf reads and errors inside a projection.
+const flight = (id = 1) => wire.openCall(["flights", "get"], { id })
+const open = () => wire.openCall(["desk", "board"]).field("open")
+const reads = [
+  () => flight().field("phase").value(),
+  () => flight().field("phase").variant("boarding").field("started").value(),
+  () => flight().field("phase").variant("airborne").field("altitude").value(),
+  () => flight().fetch({ phase: { $on: { boarding: true } } }),
+  () => flight().fetch({ phase: { $on: { boarding: { started: true } } } }),
+  () => flight().fetch({ phase: { $on: { airborne: { altitude: true } } } }),
+  () => flight().fetch({ phase: { $on: { boarding: true }, boarding: true } }),
+  () => flight().fetch({ a0: { $field: "ident" }, plan: true }),
+  () => flight().fetch({ ident: true, manifest: true, missing: true }),
+  () => flight().field("manifest").value(),
+  () => flight(2).field("ident").value(),
+  () => flight(999).field("ident").value(),
+  () => flight("1").field("ident").value(),
+  () => open().at(0).field("ident").value(),
+  () => open().at(99).field("ident").value(),
+  () => open().slice(0, 2).fetch({ ident: true }),
+  () => open().slice(1, 3).fetch({ phase: true }),
+]
+const observe = async (read) => {
+  try { return { value: await read() } }
+  catch (error) {
+    assert.equal(error.name, "GrowlerError")
+    return { code: error.code, message: error.message, details: error.details }
+  }
+}
+const alone = []
+for (const read of reads) alone.push(await observe(read))
+assert.deepEqual(alone.filter((r) => r.code).map((r) => r.code),
+  ["conflict", "forbidden", "not_found", "bad_request", "out_of_range"])
+for (const order of [reads, [...reads].reverse()]) {
+  const before = posts
+  const together = await Promise.all(order.map(observe))
+  assert.equal(posts - before, 1)
+  assert.deepEqual(together, order === reads ? alone : [...alone].reverse())
+}
+
+if (process.env.GROWLER_TEST_WRITES === "1") {
+  const input = { flightId: 1, minutes: 7, note: "replay" }
+  const delay = () => wire.openCall(["desk", "fileDelay"], { input }, { mutate: true })
+  const submit = (call) => Promise.all([call.field("ident").value(), call.field("slipped").value()])
+  const write = delay()
+  const before = posts
+  assert.deepEqual(await submit(write), ["UA100", 7])
+  assert.deepEqual(await submit(write), ["UA100", 7])
+  await assert.rejects(write.field("slipped").value(), { code: "conflict" })
+  assert.equal(posts - before, 2)
+  assert.equal(await flight().field("slipped").value(), 7)
+  assert.deepEqual(await submit(delay()), ["UA100", 14])
 }
 console.log(ua100.ident)

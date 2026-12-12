@@ -1,0 +1,5 @@
+error: `mutate` does not go on a field, which takes: name, key, bounded, skip
+ --> tests/ui/misplaced_on_field.rs:5:13
+  |
+5 |     #[growl(mutate)]
+  |             ^^^^^^

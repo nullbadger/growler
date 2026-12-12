@@ -1,0 +1,5 @@
+error: `key` does not go on a type, which takes: name, object, scalar
+ --> tests/ui/misplaced_on_type.rs:4:9
+  |
+4 | #[growl(key)]
+  |         ^^^

@@ -1,0 +1,16 @@
+[book]
+title = "The Growler book"
+description = "Nested RPC for Rust: usage, the v1 protocol, architecture, security and releases."
+language = "en"
+src = "."
+
+[build]
+build-dir = "../target/book"
+create-missing = false
+
+[output.html]
+git-repository-url = "https://github.com/nullbadger/growler"
+no-section-label = true
+
+[output.html.playground]
+runnable = false

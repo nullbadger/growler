@@ -2,16 +2,17 @@
 
 use std::sync::OnceLock;
 
-use libfuzzer_sys::fuzz_target;
 use growler::schema::{Limits, Schema};
-use growler::wire::{Codec, SelectionChecker};
+use growler::wire::selection;
+use growler::wire::Codec;
+use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     let codec = Codec::new(Limits::new());
     let Ok(request) = codec.decode_request(data) else {
         return;
     };
-    let _ = SelectionChecker::new(schema()).check(&request);
+    let _ = selection::Checker::new(schema()).check(&request);
 });
 
 fn schema() -> &'static Schema {

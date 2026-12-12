@@ -1,0 +1,5 @@
+error: `mutate` is given twice
+ --> tests/ui/key_given_twice.rs:8:13
+  |
+8 |     #[growl(mutate)]
+  |             ^^^^^^

@@ -12,7 +12,10 @@ mod parser;
 mod print;
 
 pub use checked::Schema;
-pub use error::SchemaError;
+pub use error::{Error, Location};
 pub use limits::Limits;
-pub use model::{Arg, Builtin, Field, Literal, MemberKind, ResolvedType, TypeDef, TypeId, Variant};
+pub use model::{
+    Arg, Bound, Builtin, Field, Index, Literal, MemberKind, Owner, ResolvedType, TypeDef, TypeId,
+    Variant,
+};
 pub use name::Name;

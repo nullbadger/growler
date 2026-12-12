@@ -1,11 +1,16 @@
+//! The executor against hand-written resolvers and a text schema.
+
+#![cfg(feature = "exec")]
+
 use std::time::Duration;
 
+use growler::exec::idempotency;
 use growler::exec::{
-    AllowAll, Caller, DenyFields, Engine, ExecConfig, ExecError, FieldCall, Identity,
-    MemoryIdempotency, Output, Parent, Resolve,
+    self, AllowAll, Caller, DenyFields, Engine, FieldCall, Identity, Output, Parent, Resolve,
 };
 use growler::schema::{Limits, Schema};
-use growler::wire::{Codec, ErrorCode, Request, SelectionChecker, WireValue};
+use growler::wire::selection;
+use growler::wire::{Codec, ErrorCode, Request, Value};
 
 fn schema() -> Schema {
     Schema::parse(
@@ -23,17 +28,15 @@ fn schema() -> Schema {
     .unwrap()
 }
 
-fn serde_json_to_wire(source: &str) -> WireValue {
-    fn convert(value: &serde_json::Value) -> WireValue {
+fn serde_json_to_wire(source: &str) -> Value {
+    fn convert(value: &serde_json::Value) -> Value {
         match value {
-            serde_json::Value::Null => WireValue::Null,
-            serde_json::Value::Bool(value) => WireValue::Bool(*value),
-            serde_json::Value::Number(value) => WireValue::Int(value.as_i64().unwrap()),
-            serde_json::Value::String(value) => WireValue::Text(value.clone()),
-            serde_json::Value::Array(items) => {
-                WireValue::Array(items.iter().map(convert).collect())
-            }
-            serde_json::Value::Object(map) => WireValue::Map(
+            serde_json::Value::Null => Value::Null,
+            serde_json::Value::Bool(value) => Value::Bool(*value),
+            serde_json::Value::Number(value) => Value::Int(value.as_i64().unwrap()),
+            serde_json::Value::String(value) => Value::Text(value.clone()),
+            serde_json::Value::Array(items) => Value::Array(items.iter().map(convert).collect()),
+            serde_json::Value::Object(map) => Value::Map(
                 map.iter()
                     .map(|(key, value)| (key.clone(), convert(value)))
                     .collect(),
@@ -50,21 +53,19 @@ fn unknown_field_does_not_resolve_and_sibling_runs() {
     let request = request(
         r#"{ "v": 1, "id": "t", "$root": { "pet": { "$args": { "id": 1 }, "name": true, "missing": true } } }"#,
     );
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     assert!(!checked.is_clean());
     let mut engine = Engine::new(
-        schema,
         Recording {
             log: &log,
             hidden: false,
         },
         AllowAll,
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
     let response = exec(
         &mut engine,
-        &request,
         &checked,
         &Identity::Caller(Caller::new("ada").unwrap()),
     );
@@ -82,52 +83,44 @@ struct Recording<'a> {
     hidden: bool,
 }
 
-fn exec<R: Resolve, A: growler::exec::Authorize, I: growler::exec::Idempotency>(
+fn exec<R: Resolve, A: growler::exec::Authorize, I: growler::exec::idempotency::Store>(
     engine: &mut growler::exec::Engine<R, A, I>,
-    request: &Request,
-    checked: &growler::wire::CheckedSelection,
+    checked: &growler::wire::selection::Checked,
     identity: &Identity,
 ) -> growler::wire::Response {
-    growler::exec::drive(engine.execute(
-        request,
-        checked,
-        identity,
-        &growler::exec::Budget::new(10_000),
-    ))
+    growler::exec::drive(engine.execute(checked, identity, &growler::exec::Budget::new(10_000)))
 }
 
 impl Resolve for Recording<'_> {
-    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, ExecError> {
+    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, exec::Error> {
         self.log.borrow_mut().push(call.field_name().to_owned());
         match (call.parent(), call.field_name()) {
             (Parent::Root, "pet") => {
-                let id = call.arg("id").and_then(WireValue::as_int).unwrap_or(0);
+                let id = call.arg("id").and_then(Value::as_int).unwrap_or(0);
                 if self.hidden {
-                    return Err(ExecError::new(ErrorCode::Forbidden, "pet"));
+                    return Err(exec::Error::new(ErrorCode::Forbidden, "pet"));
                 }
                 if id == 0 {
-                    return Err(ExecError::new(ErrorCode::NotFound, "pet"));
+                    return Err(exec::Error::new(ErrorCode::NotFound, "pet"));
                 }
                 Ok(Output::Object {
-                    id: WireValue::Int(id),
+                    key: Some(Value::Int(id)),
                     filled: Vec::new(),
                 })
             }
-            (Parent::Root, "add") => Ok(Output::Scalar(WireValue::Int(1))),
+            (Parent::Root, "add") => Ok(Output::Scalar(Value::Int(1))),
             (Parent::Root, "me") => Ok(Output::Null),
-            (Parent::Entity { .. }, "name") => Ok(Output::Scalar(WireValue::Text("doggie".into()))),
-            (Parent::Entity { .. }, "secret") => Ok(Output::Scalar(WireValue::Text("nope".into()))),
+            (Parent::Entity { .. }, "name") => Ok(Output::Scalar(Value::Text("doggie".into()))),
+            (Parent::Entity { .. }, "secret") => Ok(Output::Scalar(Value::Text("nope".into()))),
             (Parent::Root, "tags") => {
                 self.log.borrow_mut().push(format!("{:?}", call.window()));
-                Ok(Output::List(vec![Output::Scalar(WireValue::Text(
-                    "a".into(),
-                ))]))
+                Ok(Output::List(vec![Output::Scalar(Value::Text("a".into()))]))
             }
-            _ => Err(ExecError::new(ErrorCode::BadSelection, "unknown field")),
+            _ => Err(exec::Error::new(ErrorCode::BadSelection, "unknown field")),
         }
     }
 
-    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, ExecError>> {
+    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, exec::Error>> {
         self.log.borrow_mut().push(format!("batch:{}", calls.len()));
         let mut out = Vec::new();
         for call in calls {
@@ -150,20 +143,18 @@ fn resolver_forbidden_is_not_rewritten() {
     let request = request(
         r#"{ "v": 1, "id": "t", "$root": { "pet": { "$args": { "id": 1 }, "name": true } } }"#,
     );
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let mut engine = Engine::new(
-        schema,
         Recording {
             log: &log,
             hidden: true,
         },
         AllowAll,
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
     let response = exec(
         &mut engine,
-        &request,
         &checked,
         &Identity::Caller(Caller::new("ada").unwrap()),
     );
@@ -183,20 +174,18 @@ fn batch_groups_aliases_in_one_wave() {
             "b": { "$field": "pet", "$args": { "id": 2 }, "name": true }
         } }"#,
     );
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let mut engine = Engine::new(
-        schema,
         Recording {
             log: &log,
             hidden: false,
         },
         AllowAll,
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
     let response = exec(
         &mut engine,
-        &request,
         &checked,
         &Identity::Caller(Caller::new("ada").unwrap()),
     );
@@ -218,32 +207,29 @@ fn batch_over_invocation_cap_runs_neither() {
             "b": { "$field": "pet", "$args": { "id": 2 }, "name": true }
         } }"#,
     );
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let mut engine = Engine::new(
-        schema,
         Recording {
             log: &log,
             hidden: false,
         },
         AllowAll,
-        MemoryIdempotency::default(),
-        ExecConfig {
+        idempotency::Memory::default(),
+        exec::Config {
             max_invocations: 1,
-            ..ExecConfig::default()
+            ..exec::Config::default()
         },
     );
     let response = exec(
         &mut engine,
-        &request,
         &checked,
         &Identity::Caller(Caller::new("ada").unwrap()),
     );
-    assert_eq!(response.status(), growler::wire::Status::Error);
-    assert!(
-        response.error().unwrap().message().contains("invocation"),
-        "{}",
-        response.error().unwrap().message()
-    );
+    // The group does not fit, so none of it runs. The call still answers.
+    assert_eq!(response.status(), growler::wire::Status::Partial);
+    let rendered = format!("{:?}", response.data());
+    assert!(rendered.contains("too_large"), "{rendered}");
+    assert!(rendered.contains("invocation"), "{rendered}");
     assert!(log.borrow().is_empty(), "{:?}", log.borrow());
 }
 
@@ -252,35 +238,34 @@ fn fresh_budget_lets_later_snapshots_run() {
     let log = std::cell::RefCell::new(Vec::new());
     let schema = schema();
     let request = request(r#"{ "v": 1, "id": "t", "$root": { "add": true } }"#);
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let caller = Identity::Caller(Caller::new("ada").unwrap());
     let mut engine = Engine::new(
-        schema,
         Recording {
             log: &log,
             hidden: false,
         },
         AllowAll,
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
     let shared = growler::exec::Budget::new(2);
     assert_eq!(
-        growler::exec::drive(engine.execute(&request, &checked, &caller, &shared)).status(),
+        growler::exec::drive(engine.execute(&checked, &caller, &shared)).status(),
         growler::wire::Status::Ok
     );
     assert_eq!(
-        growler::exec::drive(engine.execute(&request, &checked, &caller, &shared)).status(),
+        growler::exec::drive(engine.execute(&checked, &caller, &shared)).status(),
         growler::wire::Status::Ok
     );
-    assert_eq!(
-        growler::exec::drive(engine.execute(&request, &checked, &caller, &shared)).status(),
-        growler::wire::Status::Error
-    );
+    // The shared budget is spent. The slot says so. It is not an envelope failure.
+    let spent = growler::exec::drive(engine.execute(&checked, &caller, &shared));
+    assert_eq!(spent.status(), growler::wire::Status::Partial);
+    assert!(format!("{:?}", spent.data()).contains("too_large"));
     for _ in 0..3 {
         let budget = shared.fresh();
         assert_eq!(
-            growler::exec::drive(engine.execute(&request, &checked, &caller, &budget)).status(),
+            growler::exec::drive(engine.execute(&checked, &caller, &budget)).status(),
             growler::wire::Status::Ok
         );
     }
@@ -291,25 +276,23 @@ fn at_is_passed_as_a_window() {
     let log = std::cell::RefCell::new(Vec::new());
     let schema = schema();
     let request = request(r#"{ "v": 1, "id": "t", "$root": { "tags": { "$at": 1 } } }"#);
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let mut engine = Engine::new(
-        schema,
         Recording {
             log: &log,
             hidden: false,
         },
         DenyFields::new(["secret"]),
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
     let _ = exec(
         &mut engine,
-        &request,
         &checked,
         &Identity::Caller(Caller::new("ada").unwrap()),
     );
     assert!(
-        log.borrow().iter().any(|call| call.contains("At(1)")),
+        log.borrow().iter().any(|call| call == "Some(At(1))"),
         "{:?}",
         log.borrow()
     );
@@ -322,20 +305,18 @@ fn denied_field_does_not_resolve() {
     let request = request(
         r#"{ "v": 1, "id": "t", "$root": { "pet": { "$args": { "id": 1 }, "name": true, "secret": true } } }"#,
     );
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let mut engine = Engine::new(
-        schema,
         Recording {
             log: &log,
             hidden: false,
         },
         DenyFields::new(["secret"]),
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
     let response = exec(
         &mut engine,
-        &request,
         &checked,
         &Identity::Caller(Caller::new("ada").unwrap()),
     );
@@ -349,20 +330,18 @@ fn null_parent_skips_children() {
     let log = std::cell::RefCell::new(Vec::new());
     let schema = schema();
     let request = request(r#"{ "v": 1, "id": "t", "$root": { "me": { "name": true } } }"#);
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let mut engine = Engine::new(
-        schema,
         Recording {
             log: &log,
             hidden: false,
         },
         AllowAll,
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
     let response = exec(
         &mut engine,
-        &request,
         &checked,
         &Identity::Caller(Caller::new("ada").unwrap()),
     );
@@ -384,21 +363,20 @@ fn idempotent_mutate_does_not_run_twice() {
     let schema = schema();
     let request =
         request(r#"{ "v": 1, "id": "t", "idempotency": "k1", "$root": { "add": true } }"#);
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
-    let store = MemoryIdempotency::default();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
+    let store = idempotency::Memory::default();
     let caller = Identity::Caller(Caller::new("ada").unwrap());
     let mut engine = Engine::new(
-        schema.clone(),
         Recording {
             log: &log,
             hidden: false,
         },
         AllowAll,
         store,
-        ExecConfig::default(),
+        exec::Config::default(),
     );
-    let _ = exec(&mut engine, &request, &checked, &caller);
-    let _ = exec(&mut engine, &request, &checked, &caller);
+    let _ = exec(&mut engine, &checked, &caller);
+    let _ = exec(&mut engine, &checked, &caller);
     let adds = log.borrow().iter().filter(|call| *call == "add").count();
     assert_eq!(adds, 1, "{:?}", log.borrow());
 }
@@ -413,21 +391,20 @@ fn idempotency_hash_ignores_selection_key_order() {
     let second = request(
         r#"{ "v": 1, "id": "b", "idempotency": "k", "$root": { "me": { "name": true }, "add": true } }"#,
     );
-    let checked_first = SelectionChecker::new(&schema).check(&first).unwrap();
-    let checked_second = SelectionChecker::new(&schema).check(&second).unwrap();
+    let checked_first = selection::Checker::new(&schema).check(&first).unwrap();
+    let checked_second = selection::Checker::new(&schema).check(&second).unwrap();
     let caller = Identity::Caller(Caller::new("ada").unwrap());
     let mut engine = Engine::new(
-        schema,
         Recording {
             log: &log,
             hidden: false,
         },
         AllowAll,
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
-    let _ = exec(&mut engine, &first, &checked_first, &caller);
-    let _ = exec(&mut engine, &second, &checked_second, &caller);
+    let _ = exec(&mut engine, &checked_first, &caller);
+    let _ = exec(&mut engine, &checked_second, &caller);
     let adds = log.borrow().iter().filter(|call| *call == "add").count();
     assert_eq!(adds, 1, "{:?}", log.borrow());
 }
@@ -436,23 +413,22 @@ fn idempotency_hash_ignores_selection_key_order() {
 fn anonymous_idempotency_is_rejected() {
     let schema = schema();
     let request = request(r#"{ "v": 1, "id": "t", "idempotency": "k", "$root": { "add": true } }"#);
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let log = std::cell::RefCell::new(Vec::new());
-    let config = ExecConfig {
+    let config = exec::Config {
         allow_anonymous: true,
-        ..ExecConfig::default()
+        ..exec::Config::default()
     };
     let mut engine = Engine::new(
-        schema,
         Recording {
             log: &log,
             hidden: false,
         },
         AllowAll,
-        MemoryIdempotency::default(),
+        idempotency::Memory::default(),
         config,
     );
-    let response = exec(&mut engine, &request, &checked, &Identity::Anonymous);
+    let response = exec(&mut engine, &checked, &Identity::Anonymous);
     assert_eq!(response.status(), growler::wire::Status::Error);
     assert_eq!(response.error().unwrap().code(), ErrorCode::BadRequest);
     assert!(log.borrow().is_empty());
@@ -464,20 +440,19 @@ fn expired_idempotency_key_runs_again() {
     let schema = schema();
     let request =
         request(r#"{ "v": 1, "id": "t", "idempotency": "k1", "$root": { "add": true } }"#);
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let caller = Identity::Caller(Caller::new("ada").unwrap());
     let mut engine = Engine::new(
-        schema,
         Recording {
             log: &log,
             hidden: false,
         },
         AllowAll,
-        MemoryIdempotency::with_ttl(Duration::ZERO),
-        ExecConfig::default(),
+        idempotency::Memory::with_ttl(Duration::ZERO),
+        exec::Config::default(),
     );
-    let _ = exec(&mut engine, &request, &checked, &caller);
-    let _ = exec(&mut engine, &request, &checked, &caller);
+    let _ = exec(&mut engine, &checked, &caller);
+    let _ = exec(&mut engine, &checked, &caller);
     let adds = log.borrow().iter().filter(|call| *call == "add").count();
     assert_eq!(adds, 2, "{:?}", log.borrow());
 }
@@ -489,17 +464,15 @@ fn hidden_get_is_not_found_not_forbidden() {
     let request = request(
         r#"{ "v": 1, "id": "t", "$root": { "pet": { "$args": { "id": 9 }, "name": true } } }"#,
     );
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let mut engine = Engine::new(
-        schema,
         Hide { log: &log },
         AllowAll,
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
     let response = exec(
         &mut engine,
-        &request,
         &checked,
         &Identity::Caller(Caller::new("ada").unwrap()),
     );
@@ -514,16 +487,16 @@ struct Hide<'a> {
 }
 
 impl Resolve for Hide<'_> {
-    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, ExecError> {
+    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, exec::Error> {
         self.log.borrow_mut().push(call.field_name().to_owned());
         match call.field_name() {
-            "pet" => Err(ExecError::new(ErrorCode::NotFound, "hidden")),
-            "name" => Ok(Output::Scalar(WireValue::Text("doggie".into()))),
-            _ => Err(ExecError::new(ErrorCode::BadSelection, "unknown field")),
+            "pet" => Err(exec::Error::new(ErrorCode::NotFound, "hidden")),
+            "name" => Ok(Output::Scalar(Value::Text("doggie".into()))),
+            _ => Err(exec::Error::new(ErrorCode::BadSelection, "unknown field")),
         }
     }
 
-    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, ExecError>> {
+    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, exec::Error>> {
         let mut out = Vec::new();
         for call in calls {
             out.push(self.resolve(call).await);
@@ -536,19 +509,18 @@ impl Resolve for Hide<'_> {
 fn missing_caller_is_unauthorized() {
     let schema = schema();
     let request = request(r#"{ "v": 1, "id": "t", "$root": { "add": true } }"#);
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let log = std::cell::RefCell::new(Vec::new());
     let mut engine = Engine::new(
-        schema,
         Recording {
             log: &log,
             hidden: false,
         },
         AllowAll,
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
-    let response = exec(&mut engine, &request, &checked, &Identity::Anonymous);
+    let response = exec(&mut engine, &checked, &Identity::Anonymous);
     assert_eq!(response.status(), growler::wire::Status::Error);
     assert_eq!(response.error().unwrap().code(), ErrorCode::Unauthorized);
     assert!(log.borrow().is_empty());
@@ -564,18 +536,16 @@ fn unbounded_at_is_not_indexed_twice() {
     )
     .unwrap();
     let request = request(r#"{ "v": 1, "id": "t", "$root": { "items": { "$at": 2 } } }"#);
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let log = std::cell::RefCell::new(Vec::new());
     let mut engine = Engine::new(
-        schema,
         Windowed { log: &log },
         AllowAll,
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
     let response = exec(
         &mut engine,
-        &request,
         &checked,
         &Identity::Caller(Caller::new("ada").unwrap()),
     );
@@ -591,20 +561,18 @@ fn id_method_is_authorized() {
     let request = request(
         r#"{ "v": 1, "id": "t", "$root": { "pet": { "$args": { "id": 1 }, "name": true } } }"#,
     );
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let mut engine = Engine::new(
-        schema,
         Recording {
             log: &log,
             hidden: false,
         },
         DenyFields::new(["pet"]),
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
     let response = exec(
         &mut engine,
-        &request,
         &checked,
         &Identity::Caller(Caller::new("ada").unwrap()),
     );
@@ -623,18 +591,16 @@ fn filled_field_is_still_authorized() {
     let request = request(
         r#"{ "v": 1, "id": "t", "$root": { "pet": { "$args": { "id": 1 }, "secret": true } } }"#,
     );
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let log = std::cell::RefCell::new(Vec::new());
     let mut engine = Engine::new(
-        schema,
         Filled { log: &log },
         DenyFields::new(["secret"]),
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
     let response = exec(
         &mut engine,
-        &request,
         &checked,
         &Identity::Caller(Caller::new("ada").unwrap()),
     );
@@ -654,38 +620,39 @@ fn keyless_object_is_not_resolvable() {
     )
     .unwrap();
     let request = request(r#"{ "v": 1, "id": "t", "$root": { "note": { "body": true } } }"#);
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let mut engine = Engine::new(
-        schema,
         NoteStub,
         AllowAll,
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
     let response = exec(
         &mut engine,
-        &request,
         &checked,
         &Identity::Caller(Caller::new("ada").unwrap()),
     );
+    // A keyless object must be returned in full. Leaving a field out is the
+    // server's mistake, so the slot is `internal`, and the filled field still renders.
     let rendered = format!("{:?}", response.data());
-    assert!(rendered.contains("not resolvable"), "{rendered}");
+    assert!(rendered.contains("internal"), "{rendered}");
+    assert!(!rendered.contains("bad_selection"), "{rendered}");
 }
 
 struct NoteStub;
 
 impl Resolve for NoteStub {
-    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, ExecError> {
+    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, exec::Error> {
         if call.field_name() == "note" {
             return Ok(Output::Object {
-                id: WireValue::Null,
-                filled: vec![("title".into(), Output::Scalar(WireValue::Text("hi".into())))],
+                key: None,
+                filled: vec![("title".into(), Output::Scalar(Value::Text("hi".into())))],
             });
         }
-        Err(ExecError::new(ErrorCode::BadSelection, "unknown field"))
+        Err(exec::Error::new(ErrorCode::BadSelection, "unknown field"))
     }
 
-    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, ExecError>> {
+    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, exec::Error>> {
         let mut out = Vec::new();
         for call in calls {
             out.push(self.resolve(call).await);
@@ -709,18 +676,16 @@ fn enum_object_field_resolves() {
     let request = request(
         r#"{ "v": 1, "id": "t", "$root": { "book": { "$args": { "id": 1 }, "state": { "checkedOut": { "by": { "name": true } } } } } }"#,
     );
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let log = std::cell::RefCell::new(Vec::new());
     let mut engine = Engine::new(
-        schema,
         EnumBook { log: &log },
         AllowAll,
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
     let response = exec(
         &mut engine,
-        &request,
         &checked,
         &Identity::Caller(Caller::new("ada").unwrap()),
     );
@@ -740,27 +705,26 @@ fn completed_mutate_is_kept_when_a_later_resolver_stops_the_call() {
     let request = request(
         r#"{ "v": 1, "id": "t", "idempotency": "k", "$root": { "add": true, "me": { "name": true } } }"#,
     );
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let caller = Identity::Caller(Caller::new("ada").unwrap());
     let mut engine = Engine::new(
-        schema,
         Recording {
             log: &log,
             hidden: false,
         },
         AllowAll,
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
-    let response = growler::exec::drive(engine.execute(
-        &request,
-        &checked,
-        &caller,
-        &growler::exec::Budget::new(1),
-    ));
-    assert_eq!(response.status(), growler::wire::Status::Error);
-    let response = exec(&mut engine, &request, &checked, &caller);
-    assert_ne!(response.status(), growler::wire::Status::Error);
+    let response =
+        growler::exec::drive(engine.execute(&checked, &caller, &growler::exec::Budget::new(1)));
+    // The budget ran out after `add`. The write is reported, not hidden behind an envelope failure.
+    assert_eq!(response.status(), growler::wire::Status::Partial);
+    let rendered = format!("{:?}", response.data());
+    assert!(rendered.contains("(\"add\", Int(1))"), "{rendered}");
+    assert!(rendered.contains("too_large"), "{rendered}");
+    let response = exec(&mut engine, &checked, &caller);
+    assert_eq!(response.status(), growler::wire::Status::Ok);
     let adds = log.borrow().iter().filter(|call| *call == "add").count();
     assert_eq!(adds, 1, "{:?}", log.borrow());
 }
@@ -775,17 +739,15 @@ fn list_element_error_stays_aligned() {
     )
     .unwrap();
     let request = request(r#"{ "v": 1, "id": "t", "$root": { "tags": true } }"#);
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let mut engine = Engine::new(
-        schema,
         Hole,
         AllowAll,
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
     let response = exec(
         &mut engine,
-        &request,
         &checked,
         &Identity::Caller(Caller::new("ada").unwrap()),
     );
@@ -810,18 +772,16 @@ fn unfilled_enum_object_field_is_a_resolver() {
     let request = request(
         r#"{ "v": 1, "id": "t", "$root": { "book": { "$args": { "id": 1 }, "state": { "checkedOut": { "by": { "name": true } } } } } }"#,
     );
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let log = std::cell::RefCell::new(Vec::new());
     let mut engine = Engine::new(
-        schema,
         Unfilled { log: &log },
         AllowAll,
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
     let response = exec(
         &mut engine,
-        &request,
         &checked,
         &Identity::Caller(Caller::new("ada").unwrap()),
     );
@@ -836,7 +796,7 @@ fn unfilled_enum_object_field_is_a_resolver() {
 
 #[test]
 fn slot_error_can_carry_details() {
-    let error = ExecError::new(ErrorCode::Forbidden, "no").with_details([("field", "secret")]);
+    let error = exec::Error::new(ErrorCode::Forbidden, "no").with_details([("field", "secret")]);
     let rendered = format!("{:?}", error.wire());
     assert!(rendered.contains("details"), "{rendered}");
     assert!(rendered.contains("secret"), "{rendered}");
@@ -845,15 +805,15 @@ fn slot_error_can_carry_details() {
 struct Hole;
 
 impl Resolve for Hole {
-    async fn resolve(&mut self, _call: &FieldCall) -> Result<Output, ExecError> {
+    async fn resolve(&mut self, _call: &FieldCall) -> Result<Output, exec::Error> {
         Ok(Output::List(vec![
-            Output::Scalar(WireValue::Text("a".into())),
-            Output::Error(ExecError::new(ErrorCode::NotFound, "missing")),
-            Output::Scalar(WireValue::Text("c".into())),
+            Output::Scalar(Value::Text("a".into())),
+            Output::Error(exec::Error::new(ErrorCode::NotFound, "missing")),
+            Output::Scalar(Value::Text("c".into())),
         ]))
     }
 
-    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, ExecError>> {
+    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, exec::Error>> {
         let mut out = Vec::new();
         for call in calls {
             out.push(self.resolve(call).await);
@@ -867,11 +827,11 @@ struct Unfilled<'a> {
 }
 
 impl Resolve for Unfilled<'_> {
-    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, ExecError> {
+    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, exec::Error> {
         self.log.borrow_mut().push(call.field_name().to_owned());
         match call.field_name() {
             "book" => Ok(Output::Object {
-                id: WireValue::Int(1),
+                key: Some(Value::Int(1)),
                 filled: vec![(
                     "state".into(),
                     Output::Enum {
@@ -881,15 +841,15 @@ impl Resolve for Unfilled<'_> {
                 )],
             }),
             "by" => Ok(Output::Object {
-                id: WireValue::Int(7),
+                key: Some(Value::Int(7)),
                 filled: vec![],
             }),
-            "name" => Ok(Output::Scalar(WireValue::Text("Ada".into()))),
-            _ => Err(ExecError::new(ErrorCode::BadSelection, "unknown field")),
+            "name" => Ok(Output::Scalar(Value::Text("Ada".into()))),
+            _ => Err(exec::Error::new(ErrorCode::BadSelection, "unknown field")),
         }
     }
 
-    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, ExecError>> {
+    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, exec::Error>> {
         let mut out = Vec::new();
         for call in calls {
             out.push(self.resolve(call).await);
@@ -903,14 +863,14 @@ struct Windowed<'a> {
 }
 
 impl Resolve for Windowed<'_> {
-    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, ExecError> {
+    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, exec::Error> {
         self.log.borrow_mut().push(format!("{:?}", call.window()));
-        Ok(Output::List(vec![Output::Scalar(WireValue::Text(
+        Ok(Output::List(vec![Output::Scalar(Value::Text(
             "window".into(),
         ))]))
     }
 
-    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, ExecError>> {
+    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, exec::Error>> {
         let mut out = Vec::new();
         for call in calls {
             out.push(self.resolve(call).await);
@@ -924,18 +884,15 @@ struct Filled<'a> {
 }
 
 impl Resolve for Filled<'_> {
-    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, ExecError> {
+    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, exec::Error> {
         self.log.borrow_mut().push(call.field_name().to_owned());
         Ok(Output::Object {
-            id: WireValue::Int(1),
-            filled: vec![(
-                "secret".into(),
-                Output::Scalar(WireValue::Text("nope".into())),
-            )],
+            key: Some(Value::Int(1)),
+            filled: vec![("secret".into(), Output::Scalar(Value::Text("nope".into())))],
         })
     }
 
-    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, ExecError>> {
+    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, exec::Error>> {
         let mut out = Vec::new();
         for call in calls {
             out.push(self.resolve(call).await);
@@ -958,17 +915,15 @@ fn filled_enum_member_is_authorized() {
     let request = request(
         r#"{ "v": 1, "id": "t", "$root": { "item": { "state": { "$on": { "active": { "secret": true } } } } } }"#,
     );
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let mut engine = Engine::new(
-        schema,
         EnumSecret,
         DenyFields::new(["secret"]),
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
     let response = exec(
         &mut engine,
-        &request,
         &checked,
         &Identity::Caller(Caller::new("ada").unwrap()),
     );
@@ -980,26 +935,26 @@ fn filled_enum_member_is_authorized() {
 struct EnumSecret;
 
 impl Resolve for EnumSecret {
-    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, ExecError> {
+    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, exec::Error> {
         if call.field_name() == "secret" {
-            return Ok(Output::Scalar(WireValue::Text("PRIVATE".into())));
+            return Ok(Output::Scalar(Value::Text("PRIVATE".into())));
         }
         Ok(Output::Object {
-            id: WireValue::Int(1),
+            key: Some(Value::Int(1)),
             filled: vec![(
                 "state".into(),
                 Output::Enum {
                     tag: "active".into(),
                     body: vec![(
                         "secret".into(),
-                        Output::Scalar(WireValue::Text("PRIVATE".into())),
+                        Output::Scalar(Value::Text("PRIVATE".into())),
                     )],
                 },
             )],
         })
     }
 
-    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, ExecError>> {
+    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, exec::Error>> {
         let mut out = Vec::new();
         for call in calls {
             out.push(self.resolve(call).await);
@@ -1021,17 +976,15 @@ fn nested_struct_projection_omits_unselected_fields() {
     .unwrap();
     let request =
         request(r#"{ "v": 1, "id": "t", "$root": { "outer": { "inner": { "shown": true } } } }"#);
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let mut engine = Engine::new(
-        schema,
         NestedStruct,
         AllowAll,
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
     let response = exec(
         &mut engine,
-        &request,
         &checked,
         &Identity::Caller(Caller::new("ada").unwrap()),
     );
@@ -1044,17 +997,17 @@ fn nested_struct_projection_omits_unselected_fields() {
 struct NestedStruct;
 
 impl Resolve for NestedStruct {
-    async fn resolve(&mut self, _call: &FieldCall) -> Result<Output, ExecError> {
+    async fn resolve(&mut self, _call: &FieldCall) -> Result<Output, exec::Error> {
         Ok(Output::Struct(vec![(
             "inner".into(),
-            WireValue::Map(vec![
-                ("shown".into(), WireValue::Text("yes".into())),
-                ("secret".into(), WireValue::Text("PRIVATE".into())),
+            Value::Map(vec![
+                ("shown".into(), Value::Text("yes".into())),
+                ("secret".into(), Value::Text("PRIVATE".into())),
             ]),
         )]))
     }
 
-    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, ExecError>> {
+    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, exec::Error>> {
         let mut out = Vec::new();
         for call in calls {
             out.push(self.resolve(call).await);
@@ -1068,11 +1021,11 @@ struct EnumBook<'a> {
 }
 
 impl Resolve for EnumBook<'_> {
-    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, ExecError> {
+    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, exec::Error> {
         self.log.borrow_mut().push(call.field_name().to_owned());
         match call.field_name() {
             "book" => Ok(Output::Object {
-                id: WireValue::Int(1),
+                key: Some(Value::Int(1)),
                 filled: vec![(
                     "state".into(),
                     Output::Enum {
@@ -1080,19 +1033,19 @@ impl Resolve for EnumBook<'_> {
                         body: vec![(
                             "by".into(),
                             Output::Object {
-                                id: WireValue::Int(7),
+                                key: Some(Value::Int(7)),
                                 filled: Vec::new(),
                             },
                         )],
                     },
                 )],
             }),
-            "name" => Ok(Output::Scalar(WireValue::Text("Ada".into()))),
-            _ => Err(ExecError::new(ErrorCode::BadSelection, "unknown field")),
+            "name" => Ok(Output::Scalar(Value::Text("Ada".into()))),
+            _ => Err(exec::Error::new(ErrorCode::BadSelection, "unknown field")),
         }
     }
 
-    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, ExecError>> {
+    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, exec::Error>> {
         let mut out = Vec::new();
         for call in calls {
             out.push(self.resolve(call).await);
@@ -1114,34 +1067,32 @@ fn replay_keeps_distinct_list_parent_returns() {
     let request = request(
         r#"{ "v": 1, "id": "t", "idempotency": "k", "$root": { "items": { "$slice": [0, 2], "write": true } } }"#,
     );
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
-    let store = MemoryIdempotency::default();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
+    let store = idempotency::Memory::default();
     let identity = Identity::Caller(Caller::new("ada").unwrap());
     let mut engine = Engine::new(
-        schema.clone(),
         ListWrites {
             n: std::cell::Cell::new(0),
         },
         AllowAll,
         store.clone(),
-        ExecConfig::default(),
+        exec::Config::default(),
     );
-    let first = exec(&mut engine, &request, &checked, &identity);
+    let first = exec(&mut engine, &checked, &identity);
     let rendered = format!("{:?}", first.data());
     assert!(
         rendered.contains("Int(1)") && rendered.contains("Int(2)"),
         "{rendered}"
     );
     let mut engine = Engine::new(
-        schema,
         ListWrites {
             n: std::cell::Cell::new(10),
         },
         AllowAll,
         store,
-        ExecConfig::default(),
+        exec::Config::default(),
     );
-    let second = exec(&mut engine, &request, &checked, &identity);
+    let second = exec(&mut engine, &checked, &identity);
     let rendered = format!("{:?}", second.data());
     assert!(rendered.contains("Int(1)"), "{rendered}");
     assert!(rendered.contains("Int(2)"), "{rendered}");
@@ -1163,17 +1114,15 @@ fn nested_filled_enum_member_is_authorized() {
     let request = request(
         r#"{ "v": 1, "id": "t", "$root": { "item": { "state": { "$on": { "wrap": { "inner": { "$on": { "shown": { "secret": true } } } } } } } } }"#,
     );
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let mut engine = Engine::new(
-        schema,
         NestedEnumSecret,
         DenyFields::new(["secret"]),
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
     let response = exec(
         &mut engine,
-        &request,
         &checked,
         &Identity::Caller(Caller::new("ada").unwrap()),
     );
@@ -1185,12 +1134,12 @@ fn nested_filled_enum_member_is_authorized() {
 struct NestedEnumSecret;
 
 impl Resolve for NestedEnumSecret {
-    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, ExecError> {
+    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, exec::Error> {
         if call.field_name() != "item" {
-            return Err(ExecError::new(ErrorCode::BadSelection, "unknown field"));
+            return Err(exec::Error::new(ErrorCode::BadSelection, "unknown field"));
         }
         Ok(Output::Object {
-            id: WireValue::Int(1),
+            key: Some(Value::Int(1)),
             filled: vec![(
                 "state".into(),
                 Output::Enum {
@@ -1201,7 +1150,7 @@ impl Resolve for NestedEnumSecret {
                             tag: "shown".into(),
                             body: vec![(
                                 "secret".into(),
-                                Output::Scalar(WireValue::Text("PRIVATE".into())),
+                                Output::Scalar(Value::Text("PRIVATE".into())),
                             )],
                         },
                     )],
@@ -1210,7 +1159,7 @@ impl Resolve for NestedEnumSecret {
         })
     }
 
-    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, ExecError>> {
+    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, exec::Error>> {
         let mut out = Vec::new();
         for call in calls {
             out.push(self.resolve(call).await);
@@ -1224,24 +1173,24 @@ struct ListWrites {
 }
 
 impl Resolve for ListWrites {
-    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, ExecError> {
+    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, exec::Error> {
         if call.field_name() == "write" {
             self.n.set(self.n.get() + 1);
-            return Ok(Output::Scalar(WireValue::Int(self.n.get())));
+            return Ok(Output::Scalar(Value::Int(self.n.get())));
         }
         Ok(Output::List(vec![
             Output::Object {
-                id: WireValue::Int(1),
+                key: Some(Value::Int(1)),
                 filled: Vec::new(),
             },
             Output::Object {
-                id: WireValue::Int(2),
+                key: Some(Value::Int(2)),
                 filled: Vec::new(),
             },
         ]))
     }
 
-    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, ExecError>> {
+    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, exec::Error>> {
         let mut out = Vec::new();
         for call in calls {
             out.push(self.resolve(call).await);
@@ -1265,17 +1214,15 @@ fn filled_struct_list_member_is_authorized() {
     let request = request(
         r#"{ "v": 1, "id": "t", "$root": { "item": { "state": { "$on": { "active": { "rows": { "shown": true, "secret": true } } } } } } }"#,
     );
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
     let mut engine = Engine::new(
-        schema,
         NestedListSecret,
         DenyFields::new(["secret"]),
-        MemoryIdempotency::default(),
-        ExecConfig::default(),
+        idempotency::Memory::default(),
+        exec::Config::default(),
     );
     let response = exec(
         &mut engine,
-        &request,
         &checked,
         &Identity::Caller(Caller::new("ada").unwrap()),
     );
@@ -1288,9 +1235,9 @@ fn filled_struct_list_member_is_authorized() {
 struct NestedListSecret;
 
 impl Resolve for NestedListSecret {
-    async fn resolve(&mut self, _call: &FieldCall) -> Result<Output, ExecError> {
+    async fn resolve(&mut self, _call: &FieldCall) -> Result<Output, exec::Error> {
         Ok(Output::Object {
-            id: WireValue::Int(1),
+            key: Some(Value::Int(1)),
             filled: vec![(
                 "state".into(),
                 Output::Enum {
@@ -1298,8 +1245,8 @@ impl Resolve for NestedListSecret {
                     body: vec![(
                         "rows".into(),
                         Output::List(vec![Output::Struct(vec![
-                            ("shown".into(), WireValue::Text("yes".into())),
-                            ("secret".into(), WireValue::Text("PRIVATE".into())),
+                            ("shown".into(), Value::Text("yes".into())),
+                            ("secret".into(), Value::Text("PRIVATE".into())),
                         ])]),
                     )],
                 },
@@ -1307,7 +1254,7 @@ impl Resolve for NestedListSecret {
         })
     }
 
-    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, ExecError>> {
+    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, exec::Error>> {
         let mut out = Vec::new();
         for call in calls {
             out.push(self.resolve(call).await);
@@ -1331,33 +1278,31 @@ fn replay_keeps_type_and_argument_identity() {
     let both = request(
         r#"{ "v": 1, "id": "t", "idempotency": "k", "$root": { "pet": { "write": true }, "item": { "write": true } } }"#,
     );
-    let checked = SelectionChecker::new(&schema).check(&both).unwrap();
-    let store = MemoryIdempotency::default();
+    let checked = selection::Checker::new(&schema).check(&both).unwrap();
+    let store = idempotency::Memory::default();
     let mut engine = Engine::new(
-        schema.clone(),
         TypedWrites {
             n: std::cell::Cell::new(0),
         },
         AllowAll,
         store.clone(),
-        ExecConfig::default(),
+        exec::Config::default(),
     );
-    let first = exec(&mut engine, &both, &checked, &identity);
+    let first = exec(&mut engine, &checked, &identity);
     let rendered = format!("{:?}", first.data());
     assert!(
         rendered.contains("Int(1)") && rendered.contains("Int(2)"),
         "{rendered}"
     );
     let mut engine = Engine::new(
-        schema.clone(),
         TypedWrites {
             n: std::cell::Cell::new(10),
         },
         AllowAll,
         store,
-        ExecConfig::default(),
+        exec::Config::default(),
     );
-    let second = exec(&mut engine, &both, &checked, &identity);
+    let second = exec(&mut engine, &checked, &identity);
     let rendered = format!("{:?}", second.data());
     assert!(
         rendered.contains("Int(1)") && rendered.contains("Int(2)"),
@@ -1368,33 +1313,31 @@ fn replay_keeps_type_and_argument_identity() {
     let args = request(
         r#"{ "v": 1, "id": "a", "idempotency": "args", "$root": { "one": { "$field": "add", "$args": { "n": 1 } }, "two": { "$field": "add", "$args": { "n": 2 } } } }"#,
     );
-    let checked = SelectionChecker::new(&schema).check(&args).unwrap();
-    let store = MemoryIdempotency::default();
+    let checked = selection::Checker::new(&schema).check(&args).unwrap();
+    let store = idempotency::Memory::default();
     let mut engine = Engine::new(
-        schema.clone(),
         TypedWrites {
             n: std::cell::Cell::new(0),
         },
         AllowAll,
         store.clone(),
-        ExecConfig::default(),
+        exec::Config::default(),
     );
-    let first = exec(&mut engine, &args, &checked, &identity);
+    let first = exec(&mut engine, &checked, &identity);
     let rendered = format!("{:?}", first.data());
     assert!(
         rendered.contains("Int(1)") && rendered.contains("Int(2)"),
         "{rendered}"
     );
     let mut engine = Engine::new(
-        schema,
         TypedWrites {
             n: std::cell::Cell::new(0),
         },
         AllowAll,
         store,
-        ExecConfig::default(),
+        exec::Config::default(),
     );
-    let second = exec(&mut engine, &args, &checked, &identity);
+    let second = exec(&mut engine, &checked, &identity);
     let rendered = format!("{:?}", second.data());
     assert!(
         rendered.contains("Int(1)") && rendered.contains("Int(2)"),
@@ -1408,34 +1351,34 @@ struct TypedWrites {
 }
 
 impl Resolve for TypedWrites {
-    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, ExecError> {
+    async fn resolve(&mut self, call: &FieldCall) -> Result<Output, exec::Error> {
         match (call.parent(), call.field_name()) {
             (Parent::Root, "pet") => Ok(Output::Object {
-                id: WireValue::Int(1),
+                key: Some(Value::Int(1)),
                 filled: Vec::new(),
             }),
             (Parent::Root, "item") => Ok(Output::Object {
-                id: WireValue::Int(1),
+                key: Some(Value::Int(1)),
                 filled: Vec::new(),
             }),
             (Parent::Entity { ty, .. }, "write") if ty == "Pet" => {
                 self.n.set(self.n.get() + 1);
-                Ok(Output::Scalar(WireValue::Int(1)))
+                Ok(Output::Scalar(Value::Int(1)))
             }
             (Parent::Entity { ty, .. }, "write") if ty == "Item" => {
                 self.n.set(self.n.get() + 1);
-                Ok(Output::Scalar(WireValue::Int(2)))
+                Ok(Output::Scalar(Value::Int(2)))
             }
             (Parent::Root, "add") => {
-                let n = call.arg("n").and_then(WireValue::as_int).unwrap_or(0);
+                let n = call.arg("n").and_then(Value::as_int).unwrap_or(0);
                 self.n.set(self.n.get() + 1);
-                Ok(Output::Scalar(WireValue::Int(n)))
+                Ok(Output::Scalar(Value::Int(n)))
             }
-            _ => Err(ExecError::new(ErrorCode::BadSelection, "unknown field")),
+            _ => Err(exec::Error::new(ErrorCode::BadSelection, "unknown field")),
         }
     }
 
-    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, ExecError>> {
+    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, exec::Error>> {
         let mut out = Vec::new();
         for call in calls {
             out.push(self.resolve(call).await);
@@ -1448,19 +1391,18 @@ impl Resolve for TypedWrites {
 fn failed_mutate_that_succeeds_on_retry_is_not_run_again() {
     let schema = Schema::parse("$root { add() -> int @mutate }\n", &Limits::new()).unwrap();
     let request = request(r#"{ "v": 1, "id": "t", "idempotency": "k", "$root": { "add": true } }"#);
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
-    let store = MemoryIdempotency::default();
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
+    let store = idempotency::Memory::default();
     let identity = Identity::Caller(Caller::new("ada").unwrap());
     let runs = std::cell::Cell::new(0u32);
     for _ in 0..3 {
         let mut engine = Engine::new(
-            schema.clone(),
             Flaky { runs: &runs },
             AllowAll,
             store.clone(),
-            ExecConfig::default(),
+            exec::Config::default(),
         );
-        let _ = exec(&mut engine, &request, &checked, &identity);
+        let _ = exec(&mut engine, &checked, &identity);
     }
     assert_eq!(runs.get(), 2, "third call must replay");
 }
@@ -1470,16 +1412,16 @@ struct Flaky<'a> {
 }
 
 impl Resolve for Flaky<'_> {
-    async fn resolve(&mut self, _call: &FieldCall) -> Result<Output, ExecError> {
+    async fn resolve(&mut self, _call: &FieldCall) -> Result<Output, exec::Error> {
         let n = self.runs.get();
         self.runs.set(n + 1);
         if n == 0 {
-            return Err(ExecError::new(ErrorCode::Unavailable, "not yet"));
+            return Err(exec::Error::new(ErrorCode::Unavailable, "not yet"));
         }
-        Ok(Output::Scalar(WireValue::Int(1)))
+        Ok(Output::Scalar(Value::Int(1)))
     }
 
-    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, ExecError>> {
+    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, exec::Error>> {
         let mut out = Vec::new();
         for call in calls {
             out.push(self.resolve(call).await);
@@ -1492,11 +1434,11 @@ impl Resolve for Flaky<'_> {
 fn unsettleable_mutate_is_not_success() {
     let schema = Schema::parse("$root { add() -> int @mutate }\n", &Limits::new()).unwrap();
     let request = request(r#"{ "v": 1, "id": "t", "idempotency": "k", "$root": { "add": true } }"#);
-    let checked = SelectionChecker::new(&schema).check(&request).unwrap();
-    let store = MemoryIdempotency::with_limits(Duration::from_secs(60), 8, 70);
+    let checked = selection::Checker::new(&schema).check(&request).unwrap();
+    let store = idempotency::Memory::with_limits(Duration::from_secs(60), 8, 70);
     let identity = Identity::Caller(Caller::new("ada").unwrap());
-    let mut engine = Engine::new(schema, Once, AllowAll, store, ExecConfig::default());
-    let response = exec(&mut engine, &request, &checked, &identity);
+    let mut engine = Engine::new(Once, AllowAll, store, exec::Config::default());
+    let response = exec(&mut engine, &checked, &identity);
     assert_eq!(
         response.error().map(|error| error.code()),
         Some(ErrorCode::Unavailable)
@@ -1506,15 +1448,111 @@ fn unsettleable_mutate_is_not_success() {
 struct Once;
 
 impl Resolve for Once {
-    async fn resolve(&mut self, _call: &FieldCall) -> Result<Output, ExecError> {
-        Ok(Output::Scalar(WireValue::Int(1)))
+    async fn resolve(&mut self, _call: &FieldCall) -> Result<Output, exec::Error> {
+        Ok(Output::Scalar(Value::Int(1)))
     }
 
-    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, ExecError>> {
+    async fn resolve_batch(&mut self, calls: &[FieldCall]) -> Vec<Result<Output, exec::Error>> {
         let mut out = Vec::new();
         for call in calls {
             out.push(self.resolve(call).await);
         }
         out
     }
+}
+
+/// A store written outside the package, against the public trait alone. It
+/// keeps one record per caller and token, and remembers who holds it.
+#[derive(Clone, Default)]
+struct Shelf {
+    records: std::sync::Arc<std::sync::Mutex<Records>>,
+}
+
+#[derive(Default)]
+struct Records {
+    claims: u64,
+    settles: u64,
+    held: std::collections::HashMap<(String, String), Record>,
+}
+
+struct Record {
+    hash: String,
+    holder: Option<u64>,
+    returns: std::collections::HashMap<String, Output>,
+}
+
+impl idempotency::Store for Shelf {
+    fn claim(&self, key: &idempotency::Key) -> idempotency::Lookup {
+        let mut records = self.records.lock().unwrap();
+        records.claims += 1;
+        let id = records.claims;
+        let place = (key.caller().to_owned(), key.token().to_owned());
+        let record = records.held.entry(place.clone()).or_insert_with(|| Record {
+            hash: key.hash().to_owned(),
+            holder: None,
+            returns: Default::default(),
+        });
+        if record.hash != key.hash() {
+            return idempotency::Lookup::Conflict;
+        }
+        if record.holder.is_some() {
+            return idempotency::Lookup::InFlight;
+        }
+        record.holder = Some(id);
+        let shelf = self.clone();
+        idempotency::Lookup::Claimed {
+            claim: idempotency::Claim::new(move |returns| {
+                let mut records = shelf.records.lock().unwrap();
+                records.settles += 1;
+                let record = records.held.get_mut(&place).ok_or(idempotency::NotStored)?;
+                if record.holder != Some(id) {
+                    return Err(idempotency::NotStored);
+                }
+                record.holder = None;
+                record.returns.extend(returns);
+                if record.returns.is_empty() {
+                    records.held.remove(&place);
+                }
+                Ok(())
+            }),
+            returns: record.returns.clone(),
+        }
+    }
+}
+
+/// The store is a trait an embedder can implement: the engine claims a key
+/// once per call and settles it once, and a retry is answered from the store.
+#[test]
+fn the_engine_runs_on_a_store_written_against_the_public_trait() {
+    let log = std::cell::RefCell::new(Vec::new());
+    let schema = schema();
+    let shelf = Shelf::default();
+    let caller = Identity::Caller(Caller::new("ada").unwrap());
+    let run = |envelope: &str| {
+        let request = request(envelope);
+        let checked = selection::Checker::new(&schema).check(&request).unwrap();
+        let recording = Recording {
+            log: &log,
+            hidden: false,
+        };
+        let mut engine = Engine::new(recording, AllowAll, shelf.clone(), exec::Config::default());
+        exec(&mut engine, &checked, &caller)
+    };
+    let write = r#"{ "v": 1, "id": "t", "idempotency": "k1", "$root": { "add": true } }"#;
+    let first = run(write);
+    let again = run(write);
+    assert_eq!(first.status(), growler::wire::Status::Ok);
+    assert_eq!(first.data(), again.data());
+    assert_eq!(*log.borrow(), ["add"]);
+    // The same key with another selection is a conflict, and claims nothing.
+    let other =
+        r#"{ "v": 1, "id": "t", "idempotency": "k1", "$root": { "add": true, "me": true } }"#;
+    let conflict = run(other);
+    assert_eq!(conflict.error().unwrap().code(), ErrorCode::Conflict);
+    // A call without a key does not touch the store.
+    let _ = run(r#"{ "v": 1, "id": "t", "$root": { "add": true } }"#);
+    let records = shelf.records.lock().unwrap();
+    assert_eq!((records.claims, records.settles), (3, 2));
+    assert!(records.held.values().all(|record| record.holder.is_none()));
+    assert_eq!(*log.borrow(), ["add", "add"]);
 }

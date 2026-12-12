@@ -1,0 +1,41 @@
+error[E0277]: `usize` has no Growler schema type
+ --> tests/ui/unsupported_argument.rs:9:34
+  |
+9 |     async fn page(&self, offset: usize) -> i64 {
+  |                                  ^^^^^ not a Growler type
+  |
+  = help: the trait `SchemaType` is not implemented for `usize`
+  = note: use bool, i64, f64, String, Vec<u8>, growler::exec::Timestamp, Option<T>, Vec<T>, or a type that derives `GrowlType`
+  = note: u8, u64, usize and isize are not accepted: a schema `int` is an i64
+  = help: the following other types implement trait `SchemaType`:
+            f32
+            f64
+            i16
+            i32
+            i64
+            i8
+            u16
+            u32
+
+error[E0277]: `usize` cannot be read from a Growler value
+ --> tests/ui/unsupported_argument.rs:7:1
+  |
+7 | #[object(root)]
+  | ^^^^^^^^^^^^^^^ the trait `FromWire` is not implemented for `usize`
+  |
+  = note: use bool, i64, f64, String, Vec<u8>, growler::exec::Timestamp, Option<T>, Vec<T>, or a type that derives `GrowlType`
+  = help: the following other types implement trait `FromWire`:
+            f32
+            f64
+            i16
+            i32
+            i64
+            i8
+            u16
+            u32
+note: required by a bound in `FieldCall::decode`
+ --> src/exec/call.rs
+  |
+  |     pub fn decode<T: FromWire>(&self, name: &str) -> Result<T, Error> {
+  |                      ^^^^^^^^ required by this bound in `FieldCall::decode`
+  = note: this error originates in the attribute macro `object` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -1,6 +1,6 @@
 use crate::schema::{
     checked::Schema,
-    model::{Literal, ResolvedType, TypeDef},
+    model::{Bound, Literal, ResolvedType, TypeDef, TypeId},
     Field,
 };
 
@@ -37,51 +37,6 @@ impl Schema {
                 out.push_str(&print_member(self, method));
             }
             out.push_str("}\n");
-        }
-        out
-    }
-
-    /// Join code-first fragments. Two `object Name` blocks become one object.
-    pub fn document(parts: &[&str]) -> String {
-        let mut items = Vec::new();
-        for part in parts {
-            split_items(part, &mut items);
-        }
-        let mut objects: Vec<(String, String)> = Vec::new();
-        let mut roots = String::new();
-        let mut rest = String::new();
-        for item in items {
-            let trimmed = item.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Some(name) = object_name(trimmed) {
-                if let Some((_, body)) = objects.iter_mut().find(|(existing, _)| existing == &name)
-                {
-                    body.push_str(&object_members(trimmed));
-                } else {
-                    objects.push((name, object_members(trimmed)));
-                }
-                continue;
-            }
-            if trimmed.starts_with("$root") {
-                roots.push_str(&object_members(trimmed));
-                continue;
-            }
-            rest.push_str(trimmed);
-            if !trimmed.ends_with('\n') {
-                rest.push('\n');
-            }
-            rest.push('\n');
-        }
-        let mut out = rest;
-        if !roots.is_empty() {
-            out.push_str("$root {\n");
-            out.push_str(&roots);
-            out.push_str("}\n\n");
-        }
-        for (name, members) in objects {
-            out.push_str(&format!("object {name} {{\n{members}}}\n\n"));
         }
         out
     }
@@ -156,7 +111,7 @@ fn print_member(schema: &Schema, field: &Field) -> String {
 
 fn annotations(field: &Field) -> String {
     let mut out = String::new();
-    if let Some(Some(bound)) = field.ty().list_bound() {
+    if let Some(Bound::AtMost(bound)) = field.ty().list_bound() {
         out.push_str(&format!(" @bounded({bound})"));
     }
     if field.is_key() {
@@ -172,11 +127,15 @@ fn annotations(field: &Field) -> String {
 }
 
 fn ty_text(schema: &Schema, ty: &ResolvedType) -> String {
-    let name = schema.type_name(ty.id());
+    let name = match ty.id() {
+        TypeId::Builtin(builtin) => builtin.name(),
+        // A type of a schema names only types of that schema.
+        id @ TypeId::Defined(_) => schema.get(id).map_or("", |def| def.name().as_str()),
+    };
     let mut out = if ty.is_list() {
         format!("list<{name}>")
     } else {
-        name
+        name.to_owned()
     };
     if ty.is_optional() {
         out.push('?');
@@ -196,79 +155,23 @@ fn print_literal(literal: &Literal) -> String {
                 format!("{text}.0")
             }
         }
-        Literal::Text(value) => format!("\"{value}\""),
-    }
-}
-
-fn split_items(source: &str, out: &mut Vec<String>) {
-    let mut current = String::new();
-    let mut depth = 0i32;
-    for line in source.lines() {
-        let trimmed = line.trim();
-        if depth == 0 && !current.trim().is_empty() && starts_item(trimmed) {
-            out.push(std::mem::take(&mut current));
-        }
-        if !current.is_empty() || !trimmed.is_empty() {
-            current.push_str(line);
-            current.push('\n');
-        }
-        depth += brace_delta(line);
-        if depth == 0
-            && !current.trim().is_empty()
-            && !trimmed.ends_with('{')
-            && starts_item(trimmed)
-        {
-            out.push(std::mem::take(&mut current));
-        }
-    }
-    if !current.trim().is_empty() {
-        out.push(current);
-    }
-}
-
-fn starts_item(line: &str) -> bool {
-    line.starts_with("scalar ")
-        || line.starts_with("enum ")
-        || line.starts_with("struct ")
-        || line.starts_with("object ")
-        || line.starts_with("$root")
-}
-
-fn brace_delta(line: &str) -> i32 {
-    line.chars().filter(|ch| *ch == '{').count() as i32
-        - line.chars().filter(|ch| *ch == '}').count() as i32
-}
-
-fn object_name(item: &str) -> Option<String> {
-    let rest = item.trim().strip_prefix("object ")?;
-    let name = rest.split_whitespace().next()?.trim_end_matches('{');
-    if name.is_empty() {
-        None
-    } else {
-        Some(name.to_owned())
-    }
-}
-
-fn object_members(item: &str) -> String {
-    let mut depth = 0i32;
-    let mut members = String::new();
-    let mut started = false;
-    for line in item.lines() {
-        if !started {
-            if line.contains('{') {
-                started = true;
-                depth += brace_delta(line);
+        Literal::Text(value) => {
+            let mut out = String::with_capacity(value.len() + 2);
+            out.push('"');
+            for ch in value.chars() {
+                match ch {
+                    '\\' => out.push_str("\\\\"),
+                    '"' => out.push_str("\\\""),
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    other => out.push(other),
+                }
             }
-            continue;
+            out.push('"');
+            out
         }
-        depth += brace_delta(line);
-        if depth <= 0 && line.trim() == "}" {
-            break;
-        }
-        members.push_str(line);
-        members.push('\n');
     }
-    members
 }
 
 #[cfg(test)]
@@ -297,24 +200,5 @@ mod tests {
         assert!(printed.contains("@bounded(2)"), "{printed}");
         let again = Schema::parse(&printed, &Limits::new()).unwrap().print();
         assert_eq!(printed, again);
-    }
-
-    #[test]
-    fn document_merges_object_parts() {
-        let text = Schema::document(&[
-            "scalar Id = string\n",
-            "object Person {\n  id: Id\n}\n",
-            "object Person {\n  name() -> string\n}\n",
-            "$root {\n  ping() -> bool\n}\n",
-        ]);
-        let schema = Schema::parse(&text, &Limits::new()).unwrap();
-        assert_eq!(schema.types().len(), 2);
-        assert_eq!(schema.root_methods().len(), 1);
-        let person = schema
-            .types()
-            .iter()
-            .find(|ty| ty.name().as_str() == "Person")
-            .unwrap();
-        assert_eq!(person.fields().len(), 2);
     }
 }

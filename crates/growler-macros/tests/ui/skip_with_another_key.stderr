@@ -1,0 +1,5 @@
+error: `skip` keeps it out of the API, so it takes no other key
+ --> tests/ui/skip_with_another_key.rs:5:5
+  |
+5 |     #[growl(skip, name = "hidden")]
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

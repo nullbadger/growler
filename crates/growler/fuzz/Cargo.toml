@@ -7,9 +7,12 @@ edition = "2021"
 [package.metadata]
 cargo-fuzz = true
 
+# Not a member of the repository workspace: cargo-fuzz builds it on nightly.
+[workspace]
+
 [dependencies]
 libfuzzer-sys = "0.4"
-growler = { path = ".." }
+growler = { path = "..", default-features = false, features = ["exec"] }
 
 [[bin]]
 name = "decode_value"
@@ -20,5 +23,11 @@ doc = false
 [[bin]]
 name = "decode_request"
 path = "fuzz_targets/decode_request.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "execute"
+path = "fuzz_targets/execute.rs"
 test = false
 doc = false

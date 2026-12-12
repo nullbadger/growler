@@ -1,0 +1,5 @@
+error: GrowlType does not support generic types: the schema has no generics
+ --> tests/ui/generic.rs:4:12
+  |
+4 | struct Page<T> {
+  |            ^^^

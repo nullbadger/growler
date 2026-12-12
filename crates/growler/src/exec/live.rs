@@ -1,3 +1,5 @@
+//! The topic bus that wakes live calls.
+
 use std::{
     collections::HashMap,
     future::Future,
@@ -8,30 +10,41 @@ use std::{
 
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 
-/// In-process topic bus. `notify` wakes subscribers of that topic in this process.
+/// Topic bus. `notify` wakes subscribers of that topic.
 pub trait Notify: Send + Sync {
+    /// Wake every live call that watches `topic`.
     fn notify(&self, topic: &[u8]);
+
+    /// A counter that moves on every notify, for any topic. A live call
+    /// reads it around a snapshot whose topics it has not subscribed to yet.
     fn generation(&self) -> u64;
-    fn open(&self, topics: &[Vec<u8>]) -> Box<dyn LiveWait>;
+
+    /// Subscribe to `topics`. The subscription ends when the returned value is dropped.
+    fn open(&self, topics: &[Vec<u8>]) -> Box<dyn Waiter>;
 }
 
-/// One live POST's wait. Dropping it ends the local subscription.
+/// One live POST's subscription. Dropping it ends the subscription.
+///
+/// A live call keeps its subscription while the next snapshot executes, so a
+/// notify that arrives between two `wait` calls must not be lost: the next
+/// `wait` reports it.
 ///
 /// `wait` must yield. A blocking recv stalls the runtime that is also serving the response.
-pub trait LiveWait: Send {
+pub trait Waiter: Send {
+    /// Wait for a notify on one of the topics, for at most `timeout`.
     fn wait<'a>(&'a mut self, timeout: Duration)
         -> Pin<Box<dyn Future<Output = Wait> + Send + 'a>>;
 }
 
 /// In-memory topic bus. One process. `notify` wakes every subscriber of that topic.
 #[derive(Clone, Default)]
-pub struct MemoryNotifier {
+pub struct Memory {
     shared: Arc<Shared>,
 }
 
 #[derive(Default)]
 struct Shared {
-    inner: Mutex<HashMap<Vec<u8>, Vec<Weak<Wake>>>>,
+    waiters: Mutex<HashMap<Vec<u8>, Vec<Weak<Wake>>>>,
     generation: std::sync::atomic::AtomicU64,
 }
 
@@ -47,13 +60,17 @@ pub struct Subscription {
     _wake: Option<Arc<Wake>>,
 }
 
+/// How a [`Waiter::wait`] ended.
 pub enum Wait {
+    /// A watched topic was notified.
     Notify,
+    /// Nothing happened within the timeout.
     Timeout,
+    /// The bus is gone. The live call ends.
     Closed,
 }
 
-impl Notify for MemoryNotifier {
+impl Notify for Memory {
     fn notify(&self, topic: &[u8]) {
         self.publish(topic);
     }
@@ -64,20 +81,23 @@ impl Notify for MemoryNotifier {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    fn open(&self, topics: &[Vec<u8>]) -> Box<dyn LiveWait> {
+    fn open(&self, topics: &[Vec<u8>]) -> Box<dyn Waiter> {
         Box::new(self.subscribe(topics))
     }
 }
 
-impl MemoryNotifier {
+impl Memory {
+    /// An empty bus. Clones share it.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// A counter that moves on every notify.
     pub fn generation(&self) -> u64 {
         Notify::generation(self)
     }
 
+    /// Wake every live call that watches `topic`. A mutation calls this after it has changed something.
     pub fn notify(&self, topic: &[u8]) {
         self.publish(topic);
     }
@@ -86,12 +106,8 @@ impl MemoryNotifier {
         self.shared
             .generation
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let mut inner = self
-            .shared
-            .inner
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let Some(waiters) = inner.get_mut(topic) else {
+        let mut waiters = self.shared.lock();
+        let Some(waiters) = waiters.get_mut(topic) else {
             return;
         };
         waiters.retain(|waiter| {
@@ -105,16 +121,14 @@ impl MemoryNotifier {
         });
     }
 
+    /// Subscribe to `topics`. Dropping the subscription unsubscribes.
     pub fn subscribe(&self, topics: &[Vec<u8>]) -> Subscription {
+        // One slot: a notify that lands while nobody waits is kept for the next `wait`.
         let (tx, rx) = channel(1);
         let wake = Arc::new(Wake { tx });
-        let mut inner = self
-            .shared
-            .inner
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut waiters = self.shared.lock();
         for topic in topics {
-            inner
+            waiters
                 .entry(topic.clone())
                 .or_default()
                 .push(Arc::downgrade(&wake));
@@ -128,7 +142,15 @@ impl MemoryNotifier {
     }
 }
 
-impl LiveWait for Subscription {
+impl Shared {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Vec<u8>, Vec<Weak<Wake>>>> {
+        self.waiters
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+}
+
+impl Waiter for Subscription {
     fn wait<'a>(
         &'a mut self,
         timeout: Duration,
@@ -146,18 +168,14 @@ impl LiveWait for Subscription {
 impl Drop for Subscription {
     fn drop(&mut self) {
         self._wake.take();
-        let mut inner = self
-            .shared
-            .inner
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut all = self.shared.lock();
         for topic in &self.topics {
-            let Some(waiters) = inner.get_mut(topic) else {
+            let Some(waiters) = all.get_mut(topic) else {
                 continue;
             };
             waiters.retain(|waiter| waiter.strong_count() > 0);
             if waiters.is_empty() {
-                inner.remove(topic);
+                all.remove(topic);
             }
         }
     }
@@ -169,7 +187,7 @@ mod tests {
 
     #[tokio::test]
     async fn notify_does_not_wake_other_topics() {
-        let bus = MemoryNotifier::new();
+        let bus = Memory::new();
         let mut left = bus.subscribe(&[b"a".to_vec()]);
         let mut right = bus.subscribe(&[b"b".to_vec()]);
         bus.notify(b"a");
@@ -185,7 +203,7 @@ mod tests {
 
     #[tokio::test]
     async fn notify_coalesces_until_the_waiter_runs() {
-        let bus = MemoryNotifier::new();
+        let bus = Memory::new();
         let mut sub = bus.subscribe(&[b"a".to_vec()]);
         for _ in 0..100 {
             bus.notify(b"a");
@@ -202,9 +220,24 @@ mod tests {
 
     #[test]
     fn last_subscriber_drops_the_topic() {
-        let bus = MemoryNotifier::new();
+        let bus = Memory::new();
         drop(bus.subscribe(&[b"a".to_vec()]));
-        let inner = bus.shared.inner.lock().expect("lock");
-        assert!(inner.is_empty());
+        assert!(bus.shared.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_notify_between_two_waits_is_kept() {
+        let bus = Memory::new();
+        let mut sub = bus.subscribe(&[b"a".to_vec()]);
+        assert!(matches!(
+            sub.wait(Duration::from_millis(5)).await,
+            Wait::Timeout
+        ));
+        // Nobody is waiting now, as while a live call executes its next snapshot.
+        bus.notify(b"a");
+        assert!(matches!(
+            sub.wait(Duration::from_millis(20)).await,
+            Wait::Notify
+        ));
     }
 }

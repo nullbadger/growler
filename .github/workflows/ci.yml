@@ -3,9 +3,51 @@ name: ci
 on:
   push:
   pull_request:
+  schedule:
+    # Weekly: an advisory against the committed lockfile shows up without a push.
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
 
 jobs:
-  rust:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Registration uses linker sections, which every platform does differently.
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88.0
+      # The example's HTTP test drives the JavaScript client.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: test
+        run: cargo test --workspace --all-features --locked
+
+  features:
+    name: features (${{ matrix.features }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features:
+          - "--no-default-features"
+          - "--no-default-features --features exec"
+          - "--no-default-features --features macros"
+          - "--no-default-features --features server"
+          - "--features playground"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - name: test
+        run: cargo test -p growler --locked ${{ matrix.features }}
+
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -14,14 +56,79 @@ jobs:
           components: rustfmt, clippy
       - name: fmt
         run: cargo fmt --all -- --check
-      - name: test
-        run: cargo test --workspace --all-features --locked
-      - name: fuzz smoke
-        run: cargo test -p growler --test fuzz_smoke --locked
       - name: clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: clippy without default features
+        run: cargo clippy -p growler --all-targets --no-default-features --locked -- -D warnings
       - name: doc
         run: cargo doc --workspace --all-features --locked --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mdbook@0.5.4
+      - name: book
+        run: mdbook build docs
+
+  package:
+    # What a release would upload, built the way crates.io users build it.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - name: contents
+        run: |
+          set -eu
+          for crate in growler growler-macros; do
+            files=$(cargo package --list --locked -p "$crate")
+            set -- LICENSE README.md Cargo.toml
+            if [ "$crate" = growler ]; then
+              set -- "$@" docs/book.toml docs/*.md docs/decisions/*.md
+            fi
+            for wanted do
+              if ! printf '%s\n' "$files" | grep -Fqx "$wanted"; then
+                echo "$crate: $wanted is not in the package" >&2
+                exit 1
+              fi
+            done
+          done
+      - name: growler-macros
+        run: cargo publish --dry-run --locked -p growler-macros
+      - name: growler
+        # growler needs the growler-macros of this commit, which the index
+        # does not have before a release. The patch points at the sibling.
+        run: >
+          cargo publish --dry-run --locked -p growler
+          --config 'patch.crates-io.growler-macros.path="crates/growler-macros"'
+      - name: the license text is in both packages
+        # The packages take LICENSE through a symlink. A checkout without real
+        # symlinks would package the link text instead.
+        run: |
+          set -eu
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          for crate in growler growler-macros; do
+            tar -xzOf "target/package/$crate-$version.crate" "$crate-$version/LICENSE" \
+              | grep -q "Permission is hereby granted"
+          done
+
+  fuzz:
+    # The targets run under cargo-fuzz on nightly. This keeps them building.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - name: check
+        run: cargo check --manifest-path crates/growler/fuzz/Cargo.toml
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: advisories and yanked versions in Cargo.lock
+        run: cargo audit --deny yanked
 
   node:
     runs-on: ubuntu-latest

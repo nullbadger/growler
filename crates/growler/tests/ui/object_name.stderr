@@ -1,0 +1,5 @@
+error: the schema name comes from the type: put #[growl(name = "...")] on the struct
+ --> tests/ui/object_name.rs:7:10
+  |
+7 | #[object(name = "Counter")]
+  |          ^^^^

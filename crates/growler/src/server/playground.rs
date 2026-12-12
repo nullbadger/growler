@@ -1,21 +1,54 @@
 //! Schema explorer. Types render as controls. The request is built, not typed.
 
-use crate::wire::{ErrorBody, ErrorCode, Request, Response, WireError, WireValue};
+use axum::{body::Body, http::header, response::Response, routing::get, Router};
 
-pub fn client_js() -> &'static str {
-    include_str!("../../js/client.js")
+use super::{protocol_headers, CLIENT_JS};
+
+/// Adds `GET /playground` and `GET /playground-client.js`. Use it with
+/// `App::with_routes`. The page asks for the credential header; nothing is
+/// filled in.
+pub fn mount(router: Router) -> Router {
+    router
+        .route("/playground", get(explorer))
+        .route("/playground-client.js", get(client))
 }
 
+async fn explorer() -> Response {
+    protocol_headers(Response::builder())
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .body(Body::from(page("./growler")))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+async fn client() -> Response {
+    Response::builder()
+        .header(header::CONTENT_TYPE, "text/javascript; charset=utf-8")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Body::from(CLIENT_JS))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+/// The explorer page.
+///
+/// `endpoint` is the URL of the protocol endpoint as the page should call it.
+/// A relative one, `./growler`, keeps working when the router is nested.
+/// The page imports `./playground-client.js` from next to itself.
+///
+/// Credentials are typed into the page: a header name and its value. The
+/// name starts as `authorization`.
 pub fn page(endpoint: &str) -> String {
-    page_with_key(endpoint, "example")
+    page_with_header(endpoint, "authorization", "")
 }
 
-/// Same page as [`page`], with the key field filled for the embedder's authenticator.
-pub fn page_with_key(endpoint: &str, api_key: &str) -> String {
-    let endpoint = serde_json::to_string(endpoint).unwrap_or_else(|_| "\"/growler\"".into());
+/// The same page with the credential header filled in.
+///
+/// The value is part of the page source and anyone who can load the page can
+/// read it. Use it for a demo key, never for a real secret.
+pub fn page_with_header(endpoint: &str, header: &str, value: &str) -> String {
     include_str!("playground.html")
-        .replacen("__ENDPOINT__", &endpoint, 1)
-        .replacen("__API_KEY__", &html_attr(api_key), 1)
+        .replacen("__ENDPOINT__", &script_string(endpoint), 1)
+        .replacen("__AUTH_HEADER__", &html_attr(header), 1)
+        .replacen("__AUTH_VALUE__", &html_attr(value), 1)
 }
 
 fn html_attr(value: &str) -> String {
@@ -23,115 +56,52 @@ fn html_attr(value: &str) -> String {
         .replace('&', "&amp;")
         .replace('"', "&quot;")
         .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
-pub fn request_from_json(bytes: &[u8]) -> Result<Request, WireError> {
-    let value: serde_json::Value = serde_json::from_slice(bytes)
-        .map_err(|_| WireError::envelope(ErrorCode::BadRequest, "request is not json"))?;
-    Request::from_value(json_to_wire(value))
-}
-
-pub fn response_json(response: &Response) -> String {
-    let mut map = serde_json::Map::new();
-    map.insert(
-        "id".into(),
-        serde_json::Value::String(response.id().to_owned()),
-    );
-    map.insert(
-        "status".into(),
-        serde_json::Value::String(response.status().as_str().to_owned()),
-    );
-    if let Some(data) = response.data() {
-        map.insert("data".into(), wire_to_json(data));
-    }
-    if let Some(error) = response.error() {
-        map.insert("error".into(), error_json(error));
-    }
-    if let Some(seq) = response.seq() {
-        map.insert("seq".into(), serde_json::json!(seq));
-    }
-    serde_json::to_string_pretty(&serde_json::Value::Object(map)).unwrap_or_else(|_| "{}".into())
-}
-
-fn error_json(error: &ErrorBody) -> serde_json::Value {
-    serde_json::json!({
-        "code": error.code().as_str(),
-        "message": error.message(),
-    })
-}
-
-fn json_to_wire(value: serde_json::Value) -> WireValue {
-    match value {
-        serde_json::Value::Null => WireValue::Null,
-        serde_json::Value::Bool(value) => WireValue::Bool(value),
-        serde_json::Value::Number(value) => {
-            if let Some(int) = value.as_i64() {
-                WireValue::Int(int)
-            } else {
-                WireValue::Float(value.as_f64().unwrap_or(0.0))
+/// A JavaScript string literal that is safe inside a `<script>` element.
+fn script_string(value: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => {
+                out.push_str(&format!("\\u{:04x}", ch as u32));
             }
-        }
-        serde_json::Value::String(value) => WireValue::Text(value),
-        serde_json::Value::Array(items) => {
-            WireValue::Array(items.into_iter().map(json_to_wire).collect())
-        }
-        serde_json::Value::Object(map) => WireValue::Map(
-            map.into_iter()
-                .map(|(key, value)| (key, json_to_wire(value)))
-                .collect(),
-        ),
-    }
-}
-
-fn wire_to_json(value: &WireValue) -> serde_json::Value {
-    match value {
-        WireValue::Null => serde_json::Value::Null,
-        WireValue::Bool(value) => serde_json::Value::Bool(*value),
-        WireValue::Int(value) => serde_json::json!(value),
-        WireValue::Float(value) => serde_json::json!(value),
-        WireValue::Text(value) => serde_json::Value::String(value.clone()),
-        WireValue::Bytes(value) => serde_json::Value::String(hex_encode(value)),
-        WireValue::Array(items) => {
-            serde_json::Value::Array(items.iter().map(wire_to_json).collect())
-        }
-        WireValue::Map(entries) => {
-            let mut map = serde_json::Map::new();
-            for (key, value) in entries {
-                map.insert(key.clone(), wire_to_json(value));
-            }
-            serde_json::Value::Object(map)
+            ch if ch.is_control() => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push(ch),
         }
     }
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0xf) as usize] as char);
-    }
+    out.push('"');
     out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{page, page_with_key};
+    use super::{page, page_with_header};
 
     #[test]
-    fn page_embeds_endpoint_and_builder() {
-        let html = page("/api/v1/growler");
-        assert!(html.contains("\"/api/v1/growler\""));
+    fn page_embeds_the_endpoint_and_no_credentials() {
+        let html = page("./growler");
+        assert!(html.contains("const endpoint = \"./growler\";"));
         assert!(html.contains("id=\"schema\""));
         assert!(html.contains("id=\"builder\""));
-        assert!(html.contains("value=\"example\""));
+        assert!(html.contains("id=\"auth-name\" type=\"text\" value=\"authorization\""));
+        assert!(html.contains("id=\"auth-value\" type=\"text\" value=\"\""));
+        // The client is loaded from next to the page, wherever that is mounted.
+        assert!(html.contains("from \"./playground-client.js\""));
         assert!(!html.contains("__ENDPOINT__"));
-        assert!(!html.contains("__API_KEY__"));
+        assert!(!html.contains("__AUTH_"));
+        assert!(!html.contains("x-api-key"));
     }
 
     #[test]
-    fn page_with_key_escapes_the_attribute() {
-        let html = page_with_key("/growler", "a&b\"c");
-        assert!(html.contains("value=\"a&amp;b&quot;c\""));
+    fn page_values_are_escaped_for_their_context() {
+        let html = page_with_header("/x</script><script>alert(1)", "x-api-key", "a&b\"c<d>");
+        assert!(html.contains("value=\"x-api-key\""));
+        assert!(html.contains("value=\"a&amp;b&quot;c&lt;d&gt;\""));
+        assert!(!html.contains("</script><script>alert(1)"));
+        assert!(html.contains("\\u003c/script\\u003e"));
     }
 }

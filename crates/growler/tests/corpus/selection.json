@@ -1,0 +1,1189 @@
+{
+  "schema": "object Person { id: int @key name: string friends: list<Person> wipe() -> int @mutate }\nenum State { ready checkedOut { by: Person, due: timestamp } }\nstruct Tag { label: string weights: list<int> @bounded(3) }\nobject Book { id: int @key title: string state: State tag: Tag notes: list<string> @bounded(4) }\nenum Color { red, listed { name: string } }\n$root {\n  book(id: int) -> Book\n  colors() -> list<Color> @bounded(4)\n  add(a: int, b: int = 2) -> int @mutate\n}\n",
+  "cases": [
+    {
+      "name": "on-list",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "colors": {
+            "$on": {
+              "listed": {
+                "name": true
+              }
+            }
+          }
+        }
+      },
+      "slot": "$on is not legal on a list",
+      "path": "colors"
+    },
+    {
+      "name": "slice-ok",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "colors": {
+            "$slice": [
+              0,
+              2
+            ]
+          }
+        }
+      },
+      "clean": true
+    },
+    {
+      "name": "variant-path-on-a-list",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "colors": {
+            "listed": {
+              "name": true
+            },
+            "red": true
+          }
+        }
+      },
+      "clean": true
+    },
+    {
+      "name": "on-branches",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "$on": {
+                "checkedOut": {
+                  "by": {
+                    "name": true
+                  },
+                  "due": true
+                },
+                "ready": true
+              }
+            }
+          }
+        }
+      },
+      "clean": true
+    },
+    {
+      "name": "variant-path",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "checkedOut": {
+                "by": {
+                  "name": true
+                }
+              }
+            }
+          }
+        }
+      },
+      "clean": true
+    },
+    {
+      "name": "variant-path-unbounded-list",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "checkedOut": {
+                "by": {
+                  "friends": {
+                    "name": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "slot": "unbounded list",
+      "path": "book.state.checkedOut.by.friends"
+    },
+    {
+      "name": "on-unbounded-list",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "$on": {
+                "checkedOut": {
+                  "by": {
+                    "friends": {
+                      "name": true
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "slot": "unbounded list",
+      "path": "book.state.checkedOut.by.friends"
+    },
+    {
+      "name": "variant-path-slice-too-long",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "checkedOut": {
+                "by": {
+                  "friends": {
+                    "$slice": [
+                      0,
+                      100000
+                    ],
+                    "name": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "slot": "slice is longer than the maximum",
+      "path": "book.state.checkedOut.by.friends"
+    },
+    {
+      "name": "variant-path-window",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "checkedOut": {
+                "by": {
+                  "friends": {
+                    "$slice": [
+                      0,
+                      3
+                    ],
+                    "name": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "clean": true
+    },
+    {
+      "name": "unknown-variant",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "lost": true
+            }
+          }
+        }
+      },
+      "slot": "unknown variant",
+      "path": "book.state.lost"
+    },
+    {
+      "name": "unknown-on-variant",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "$on": {
+                "lost": true
+              }
+            }
+          }
+        }
+      },
+      "slot": "unknown variant",
+      "path": "book.state.lost"
+    },
+    {
+      "name": "unit-variant-fields",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "ready": {
+                "since": true
+              }
+            }
+          }
+        }
+      },
+      "slot": "unit variant has no fields",
+      "path": "book.state.ready"
+    },
+    {
+      "name": "unknown-variant-field",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "checkedOut": {
+                "by": {
+                  "nope": true
+                }
+              }
+            }
+          }
+        }
+      },
+      "slot": "unknown field",
+      "path": "book.state.checkedOut.by.nope"
+    },
+    {
+      "name": "keys-next-to-on",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "$on": {
+                "ready": true
+              },
+              "extra": true
+            }
+          }
+        }
+      },
+      "slot": "$on and fields are mutually exclusive",
+      "path": "book.state"
+    },
+    {
+      "name": "object-needs-fields",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            }
+          }
+        }
+      },
+      "slot": "object selections must name fields",
+      "path": "book"
+    },
+    {
+      "name": "unknown-field",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "nope": true
+          }
+        }
+      },
+      "slot": "unknown field",
+      "path": "book.nope"
+    },
+    {
+      "name": "missing-argument",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "title": true
+          }
+        }
+      },
+      "slot": "missing argument `id`",
+      "path": "book"
+    },
+    {
+      "name": "unknown-argument",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1,
+              "extra": 2
+            },
+            "title": true
+          }
+        }
+      },
+      "slot": "unknown argument `extra`",
+      "path": "book"
+    },
+    {
+      "name": "wrong-argument-type",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": "1"
+            },
+            "title": true
+          }
+        }
+      },
+      "slot": "argument `id` has the wrong type",
+      "path": "book",
+      "code": "bad_request"
+    },
+    {
+      "name": "args-on-a-field",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "title": {
+              "$args": {
+                "x": 1
+              }
+            }
+          }
+        }
+      },
+      "slot": "$args is not valid on a field",
+      "path": "book.title"
+    },
+    {
+      "name": "at-and-slice",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "notes": {
+              "$at": 0,
+              "$slice": [
+                0,
+                1
+              ]
+            }
+          }
+        }
+      },
+      "slot": "$at and $slice are mutually exclusive",
+      "path": "book.notes"
+    },
+    {
+      "name": "index-on-a-non-list",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "title": {
+              "$at": 0
+            }
+          }
+        }
+      },
+      "slot": "index operator on a non-list",
+      "path": "book.title"
+    },
+    {
+      "name": "unknown-operator",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "title": {
+              "$nope": 1
+            }
+          }
+        }
+      },
+      "slot": "bad operator `$nope`",
+      "path": "book.title"
+    },
+    {
+      "name": "empty-map",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "title": {}
+          }
+        }
+      },
+      "slot": "empty selection",
+      "path": "book.title"
+    },
+    {
+      "name": "scalar-with-fields",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "title": {
+              "deeper": true
+            }
+          }
+        }
+      },
+      "slot": "only objects, structs, and data enums take fields",
+      "path": "book.title"
+    },
+    {
+      "name": "struct-whole",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "tag": true
+          }
+        }
+      },
+      "clean": true
+    },
+    {
+      "name": "struct-projection",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "tag": {
+              "label": true,
+              "weights": {
+                "$slice": [
+                  0,
+                  2
+                ]
+              }
+            }
+          }
+        }
+      },
+      "clean": true
+    },
+    {
+      "name": "bounded-list-whole",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "notes": true
+          }
+        }
+      },
+      "clean": true
+    },
+    {
+      "name": "alias",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "first": {
+            "$field": "book",
+            "$args": {
+              "id": 1
+            },
+            "title": true
+          },
+          "second": {
+            "$field": "book",
+            "$args": {
+              "id": 2
+            },
+            "title": true
+          }
+        }
+      },
+      "clean": true
+    },
+    {
+      "name": "default-argument",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "add": {
+            "$args": {
+              "a": 1
+            }
+          }
+        }
+      },
+      "clean": true
+    },
+    {
+      "name": "idempotent-write",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "idempotency": "k",
+        "$root": {
+          "add": {
+            "$args": {
+              "a": 1
+            }
+          }
+        }
+      },
+      "clean": true
+    },
+    {
+      "name": "empty-root",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {}
+      },
+      "envelope": "bad_selection",
+      "message": "empty selection"
+    },
+    {
+      "name": "key-is-not-an-identifier",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "a.b": {
+            "$field": "colors",
+            "$slice": [
+              0,
+              1
+            ]
+          }
+        }
+      },
+      "envelope": "bad_selection",
+      "message": "invalid selection key"
+    },
+    {
+      "name": "dollar-key",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "$error": true
+        }
+      },
+      "envelope": "bad_selection",
+      "message": "invalid selection key"
+    },
+    {
+      "name": "on-key-is-not-an-identifier",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "$on": {
+                "": true
+              }
+            }
+          }
+        }
+      },
+      "envelope": "bad_selection",
+      "message": "invalid selection key"
+    },
+    {
+      "name": "idempotency-without-a-write",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "idempotency": "k",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "title": true
+          }
+        }
+      },
+      "envelope": "bad_request",
+      "message": "idempotency requires a @mutate method"
+    },
+    {
+      "name": "live-write",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "live": true,
+        "$root": {
+          "add": {
+            "$args": {
+              "a": 1
+            }
+          }
+        }
+      },
+      "envelope": "bad_selection",
+      "message": "a live request cannot contain @mutate"
+    },
+    {
+      "name": "live-write-through-a-variant-path",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "live": true,
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "checkedOut": {
+                "by": {
+                  "wipe": true
+                }
+              }
+            }
+          }
+        }
+      },
+      "envelope": "bad_selection",
+      "message": "a live request cannot contain @mutate"
+    },
+    {
+      "name": "live-write-through-on",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "live": true,
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "$on": {
+                "checkedOut": {
+                  "by": {
+                    "wipe": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "envelope": "bad_selection",
+      "message": "a live request cannot contain @mutate"
+    },
+    {
+      "name": "cost",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "checkedOut": {
+                "by": {
+                  "friends": {
+                    "$slice": [
+                      0,
+                      40
+                    ],
+                    "friends": {
+                      "$slice": [
+                        0,
+                        40
+                      ],
+                      "name": true
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "envelope": "bad_selection",
+      "message": "selection cost"
+    },
+    {
+      "name": "live-cost",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "live": true,
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "checkedOut": {
+                "by": {
+                  "friends": {
+                    "$slice": [
+                      0,
+                      9
+                    ],
+                    "name": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "envelope": "bad_selection",
+      "message": "live selection cost"
+    },
+    {
+      "name": "unknown-request-key",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "colors": true
+        },
+        "extra": 1
+      },
+      "envelope": "bad_request",
+      "message": "unknown request key"
+    },
+    {
+      "name": "version",
+      "request": {
+        "v": 2,
+        "id": "t",
+        "$root": {
+          "colors": true
+        }
+      },
+      "envelope": "bad_request",
+      "message": "unsupported protocol version"
+    },
+    {
+      "name": "key-of-the-active-variant-next-to-on",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "$on": {
+                "checkedOut": true
+              },
+              "ready": true
+            }
+          }
+        }
+      },
+      "slot": "$on and fields are mutually exclusive",
+      "path": "book.state"
+    },
+    {
+      "name": "empty-on",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "$on": {}
+            }
+          }
+        }
+      },
+      "clean": true
+    },
+    {
+      "name": "on-branch-with-an-alias",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "$on": {
+                "ready": {
+                  "$field": "checkedOut"
+                }
+              }
+            }
+          }
+        }
+      },
+      "slot": "operators are not legal on a variant",
+      "path": "book.state.ready"
+    },
+    {
+      "name": "on-in-an-on-branch",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "$on": {
+                "ready": {
+                  "$on": {}
+                }
+              }
+            }
+          }
+        }
+      },
+      "slot": "operators are not legal on a variant",
+      "path": "book.state.ready"
+    },
+    {
+      "name": "variant-path-with-an-alias",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "state": {
+              "out": {
+                "$field": "checkedOut",
+                "due": true
+              }
+            }
+          }
+        }
+      },
+      "clean": true
+    },
+    {
+      "name": "on-a-unit-enum-list",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "colors": {
+            "$slice": [
+              0,
+              1
+            ],
+            "$on": {
+              "red": true
+            }
+          }
+        }
+      },
+      "slot": "$on is not legal on a list",
+      "path": "colors"
+    },
+    {
+      "name": "on-a-scalar",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "title": {
+              "$on": {
+                "ready": true
+              }
+            }
+          }
+        }
+      },
+      "slot": "$on is only valid on a data enum",
+      "path": "book.title"
+    },
+    {
+      "name": "empty-slice",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "notes": {
+              "$slice": [
+                2,
+                2
+              ]
+            }
+          }
+        }
+      },
+      "clean": true
+    },
+    {
+      "name": "slice-out-of-order",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "notes": {
+              "$slice": [
+                3,
+                1
+              ]
+            }
+          }
+        }
+      },
+      "slot": "bad operator `$slice`",
+      "path": "book.notes"
+    },
+    {
+      "name": "negative-index",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "notes": {
+              "$at": -1
+            }
+          }
+        }
+      },
+      "slot": "bad operator `$at`",
+      "path": "book.notes"
+    },
+    {
+      "name": "alias-that-is-not-a-name",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "first": {
+            "$field": "a.b"
+          }
+        }
+      },
+      "slot": "invalid field name",
+      "path": "first"
+    },
+    {
+      "name": "selection-that-is-not-true-or-a-map",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "book": {
+            "$args": {
+              "id": 1
+            },
+            "title": false
+          }
+        }
+      },
+      "slot": "field selection must be true or a map",
+      "path": "book.title"
+    },
+    {
+      "name": "wrong-type-for-an-argument-with-a-default",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": {
+          "add": {
+            "$args": {
+              "a": 1,
+              "b": "2"
+            }
+          }
+        }
+      },
+      "slot": "argument `b` has the wrong type",
+      "path": "add",
+      "code": "bad_request"
+    },
+    {
+      "name": "root-true",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": true
+      },
+      "envelope": "bad_selection",
+      "message": "$root must name fields"
+    },
+    {
+      "name": "root-is-not-a-selection",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "$root": 5
+      },
+      "envelope": "bad_request",
+      "message": "$root must be a map"
+    },
+    {
+      "name": "live-with-an-idempotency-key",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "idempotency": "k",
+        "live": true,
+        "$root": {
+          "colors": true
+        }
+      },
+      "envelope": "bad_request",
+      "message": "a live request takes no idempotency key"
+    },
+    {
+      "name": "live-is-not-a-bool",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "live": 1,
+        "$root": {
+          "colors": true
+        }
+      },
+      "envelope": "bad_request",
+      "message": "live must be a bool"
+    },
+    {
+      "name": "live-false-with-a-key",
+      "request": {
+        "v": 1,
+        "id": "t",
+        "idempotency": "k",
+        "live": false,
+        "$root": {
+          "add": {
+            "$args": {
+              "a": 1
+            }
+          }
+        }
+      },
+      "clean": true
+    }
+  ]
+}

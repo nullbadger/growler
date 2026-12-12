@@ -6,22 +6,27 @@ members = [
 ]
 resolver = "2"
 
+# The version is committed here and nowhere else. The release pipeline
+# publishes what is committed; it does not rewrite manifests.
 [workspace.package]
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 rust-version = "1.88"
-readme = "README.md"
+repository = "https://github.com/nullbadger/growler"
 
 [workspace.dependencies]
-growler = { version = "0.1.0", path = "crates/growler" }
-growler-macros = { version = "0.1.0", path = "crates/growler-macros" }
+growler = { version = "0.2.0", path = "crates/growler" }
+# The generated code calls into growler's macro support module, which changes
+# with growler. The two crates are released together and pinned to each other.
+growler-macros = { version = "=0.2.0", path = "crates/growler-macros" }
 thiserror = "2"
 anyhow = "1"
-serde_json = "1"
+serde_json = "1.0.157"
 axum = "0.8"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.53.3", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 http = "1"
 flate2 = "1"
-zstd = "0.13"
+zstd = "0.13.4"
 sha2 = "0.10"

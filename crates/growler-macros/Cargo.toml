@@ -1,11 +1,13 @@
 [package]
 name = "growler-macros"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Procedural macros for the growler crate. Do not add this crate."
-publish = false
+repository.workspace = true
+documentation = "https://docs.rs/growler"
+readme = "README.md"
+description = "Procedural macros for the growler crate. Do not add this crate; enable growler's `macros` feature."
 
 [lib]
 proc-macro = true
@@ -17,6 +19,7 @@ quote = "1"
 syn = { version = "2", features = ["full"] }
 
 # No dependency on growler, including dev-dependencies. growler depends on this
-# crate. Cargo resolves a reverse dependency against the index, so publish cannot start.
+# crate, and Cargo resolves a reverse dependency against the index, so the
+# upload could not start. Tests that need growler live in growler's own tests.
 [dev-dependencies]
 trybuild = "1"

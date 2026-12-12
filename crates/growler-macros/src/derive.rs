@@ -1,548 +1,699 @@
-use proc_macro2::{Span, TokenStream};
-use quote::{format_ident, quote};
-use syn::{Data, DeriveInput, Fields, Ident};
+use proc_macro2::TokenStream;
+use quote::quote;
+use syn::{Data, DataEnum, DeriveInput, Fields, FieldsNamed, Ident, Type};
 
 use crate::{
-    runtime::{EXEC, WIRE},
-    ty::{self, meta, must_meta, schema_name, schema_ty},
+    runtime,
+    ty::{camel, meta, Place},
 };
 
 pub fn expand(input: TokenStream) -> TokenStream {
-    let input: DeriveInput = match syn::parse2(input) {
-        Ok(input) => input,
-        Err(error) => return error.to_compile_error(),
-    };
+    match expand_input(input) {
+        Ok(tokens) => tokens,
+        Err(error) => error.to_compile_error(),
+    }
+}
+
+fn expand_input(input: TokenStream) -> syn::Result<TokenStream> {
+    let exec = runtime::exec();
+    let input: DeriveInput = syn::parse2(input)?;
+    if !input.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &input.generics,
+            "GrowlType does not support generic types: the schema has no generics",
+        ));
+    }
+    let kind = meta(&input.attrs, Place::Type)?;
     let name = &input.ident;
-    let kind = match meta(&input.attrs) {
-        Ok(kind) => kind,
-        Err(error) => return error.to_compile_error(),
+    let schema = kind.name.clone().unwrap_or_else(|| name.to_string());
+    let scalar_only = |tokens: &dyn quote::ToTokens| {
+        if kind.scalar {
+            Err(syn::Error::new_spanned(
+                tokens,
+                "#[growl(scalar)] goes on a tuple struct with one field: `struct Id(String);`",
+            ))
+        } else {
+            Ok(())
+        }
     };
-    match &input.data {
+    let body = match &input.data {
         Data::Struct(data) => match &data.fields {
-            Fields::Unit => unit_tokens(name, &kind),
-            Fields::Named(_) => struct_tokens(name, &kind, &data.fields),
-            Fields::Unnamed(_) => {
-                syn::Error::new(Span::call_site(), "GrowlType struct fields must be named")
-                    .to_compile_error()
+            Fields::Unit => {
+                scalar_only(name)?;
+                unit(name, &schema, kind.object)
+            }
+            Fields::Named(fields) => {
+                scalar_only(name)?;
+                record(name, &schema, kind.object, fields)?
+            }
+            Fields::Unnamed(fields) => {
+                if !kind.scalar || fields.unnamed.len() != 1 {
+                    return Err(syn::Error::new_spanned(
+                        fields,
+                        "GrowlType fields must be named. A tuple struct with one field can name a scalar: add #[growl(scalar)]",
+                    ));
+                }
+                scalar(name, &schema, &fields.unnamed[0].ty)
             }
         },
-        Data::Enum(data) => enum_tokens(name, &data.variants),
-        Data::Union(_) => syn::Error::new(Span::call_site(), "GrowlType does not support unions")
-            .to_compile_error(),
-    }
-}
-
-fn unit_tokens(name: &Ident, kind: &ty::Meta) -> TokenStream {
-    let keyword = if kind.object { "object" } else { "struct" };
-    let body = format!("{keyword} {name} {{}}\n");
-    let fill = if kind.object {
-        quote!(#EXEC::Output::Scope)
-    } else {
-        quote!(#EXEC::Output::Struct(vec![]))
-    };
-    let register = register_type(name, &body);
-    quote! {
-        impl #name {
-            pub const GROWL_TYPE: &'static str = #body;
-
-            pub async fn resolve_entity(_call: &#EXEC::FieldCall) -> Result<Self, #EXEC::ExecError> {
-                Ok(Self)
+        Data::Enum(data) => {
+            scalar_only(name)?;
+            if kind.object {
+                return Err(syn::Error::new_spanned(
+                    name,
+                    "an enum is not an object. A value that is one of several objects is an enum whose variants hold them",
+                ));
             }
+            enumeration(name, &schema, data)?
         }
-
-        impl #EXEC::Fill for #name {
-            fn fill(&self) -> #EXEC::Output {
-                #fill
-            }
-        }
-
-        impl Default for #name {
-            fn default() -> Self {
-                Self
-            }
-        }
-
-        #register
-    }
-}
-
-fn struct_tokens(name: &Ident, kind: &ty::Meta, fields: &Fields) -> TokenStream {
-    let Fields::Named(named) = fields else {
-        return syn::Error::new(Span::call_site(), "GrowlType struct fields must be named")
-            .to_compile_error();
-    };
-    let keyword = if kind.object { "object" } else { "struct" };
-    let mut members = String::new();
-    let mut filled = Vec::new();
-    let mut decoded = Vec::new();
-    let mut key_fields = Vec::new();
-    for field in &named.named {
-        let ident = field.ident.as_ref().expect("named field");
-        let field_meta = must_meta(&field.attrs);
-        if field_meta.wire {
-            decoded.push(quote!(#ident: ::core::default::Default::default()));
-            continue;
-        }
-        let schema = schema_name(&ident.to_string(), &field_meta);
-        let ty_text = schema_ty(&field.ty);
-        let bound = field_meta
-            .bounded
-            .map(|bound| format!(" @bounded({bound})"))
-            .unwrap_or_default();
-        let key = if field_meta.key { " @key" } else { "" };
-        if field_meta.key {
-            key_fields.push((
-                schema.clone(),
-                ident.clone(),
-                ty::is_scalar(&field.ty),
-                ty::last_ident(&field.ty),
+        Data::Union(data) => {
+            return Err(syn::Error::new_spanned(
+                data.union_token,
+                "GrowlType does not support unions",
             ));
         }
-        members.push_str(&format!("  {schema}: {ty_text}{bound}{key}\n"));
-        filled.push(fill_field(&schema, ident, &field.ty));
-        decoded.push(decode_field(&schema, ident, &field.ty));
+    };
+    let schema_type = quote! {
+        impl #exec::SchemaType for #name {
+            fn schema_type() -> ::std::string::String {
+                ::std::string::String::from(#schema)
+            }
+        }
+    };
+    Ok(quote! {
+        const _: () = {
+            #schema_type
+            #body
+        };
+    })
+}
+
+/// One record in the linker section. `kind` is a `TypeKind` variant, and
+/// `schema` is a function named `schema` in scope.
+fn registration(name: &Ident, kind: TokenStream) -> TokenStream {
+    let exec = runtime::exec();
+    quote! {
+        #[#exec::macros::linkme::distributed_slice(#exec::macros::TYPES)]
+        #[linkme(crate = #exec::macros::linkme)]
+        static REG: #exec::macros::TypeReg = #exec::macros::TypeReg {
+            rust: ::core::concat!(::core::module_path!(), "::", ::core::stringify!(#name)),
+            kind: #exec::macros::TypeKind::#kind,
+            name: <#name as #exec::SchemaType>::schema_type,
+            schema,
+        };
     }
-    let body = format!("{keyword} {name} {{\n{members}}}\n");
-    let struct_fields: Vec<_> = named
+}
+
+/// `TypeKind::Object` with what its record lets resolvers do.
+fn object_kind(record: &str) -> TokenStream {
+    let exec = runtime::exec();
+    let record = Ident::new(record, proc_macro2::Span::call_site());
+    quote!(Object(#exec::macros::Record::#record))
+}
+
+struct Member {
+    ident: Ident,
+    ty: Type,
+    schema: String,
+    annotations: String,
+    key: bool,
+    skip: bool,
+}
+
+fn members(fields: &FieldsNamed) -> syn::Result<Vec<Member>> {
+    fields
         .named
         .iter()
-        .filter(|field| !must_meta(&field.attrs).wire)
         .map(|field| {
-            let ident = field.ident.as_ref().unwrap();
-            let field_meta = must_meta(&field.attrs);
-            let schema = schema_name(&ident.to_string(), &field_meta);
-            let output = output_expr(quote!(&self.#ident), &field.ty);
-            quote!((#schema.into(), #EXEC::output_wire(#output)))
-        })
-        .collect();
-    let id_expr = key_expr(&key_fields);
-    let fill = if kind.object && filled.is_empty() {
-        quote!(#EXEC::Output::Object { id: #id_expr, filled: vec![] })
-    } else if kind.object {
-        quote! {
-            #EXEC::Output::Object {
-                id: #id_expr,
-                filled: vec![#(#filled),*],
+            let ident = field.ident.clone().expect("named field");
+            let field_meta = meta(&field.attrs, Place::Field)?;
+            let mut annotations = String::new();
+            if let Some(bound) = field_meta.bounded {
+                annotations.push_str(&format!(" @bounded({bound})"));
             }
-        }
-    } else {
-        quote! {
-            #EXEC::Output::Struct(vec![#(#struct_fields),*])
-        }
-    };
-    let from_call = from_call_tokens(name, kind.object, &named.named);
-    let defaults = default_fields(&named.named);
-    let register = register_type(name, &body);
-    quote! {
-        impl #name {
-            pub const GROWL_TYPE: &'static str = #body;
-            #from_call
-        }
-
-        impl Default for #name {
-            fn default() -> Self {
-                Self { #(#defaults),* }
+            if field_meta.key {
+                annotations.push_str(" @key");
             }
-        }
-
-        impl #EXEC::Fill for #name {
-            fn fill(&self) -> #EXEC::Output {
-                #fill
-            }
-        }
-
-        impl #EXEC::FromWire for #name {
-            fn from_wire(value: &#WIRE::WireValue) -> Result<Self, ()> {
-                let Some(entries) = value.as_map() else {
-                    return Err(());
-                };
-                Ok(Self { #(#decoded),* })
-            }
-        }
-
-        #register
-    }
-}
-
-fn key_expr(keys: &[(String, Ident, bool, String)]) -> TokenStream {
-    match keys {
-        [] => quote!(#WIRE::WireValue::Null),
-        [(_, ident, scalar, _)] => key_wire(ident, *scalar),
-        many => {
-            let entries = many.iter().map(|(schema, ident, scalar, _)| {
-                let value = key_wire(ident, *scalar);
-                quote!((#schema.into(), #value))
-            });
-            quote!(#WIRE::WireValue::Map(vec![#(#entries),*]))
-        }
-    }
-}
-
-fn key_wire(ident: &Ident, scalar: bool) -> TokenStream {
-    if scalar {
-        quote!(#EXEC::ToWire::to_wire(&self.#ident))
-    } else {
-        quote!(#EXEC::output_wire(#EXEC::Fill::fill(&self.#ident)))
-    }
-}
-
-fn key_decode(label: &str, kind: &str, value: TokenStream) -> TokenStream {
-    if kind == "i64" {
-        let missing = label.to_owned();
-        quote!(#value.as_int().ok_or_else(|| #EXEC::ExecError::new(#EXEC::ErrorCode::BadRequest, #missing))?)
-    } else if matches!(kind, "String" | "str" | "Id" | "DateTime" | "Json") {
-        let missing = label.to_owned();
-        quote!(#value.as_text().map(str::to_owned).ok_or_else(|| #EXEC::ExecError::new(#EXEC::ErrorCode::BadRequest, #missing))?)
-    } else {
-        let missing = label.to_owned();
-        quote!(#EXEC::FromWire::from_wire(#value).map_err(|_| #EXEC::ExecError::new(#EXEC::ErrorCode::BadRequest, #missing))?)
-    }
-}
-
-fn from_call_tokens(
-    name: &Ident,
-    object: bool,
-    fields: &syn::punctuated::Punctuated<syn::Field, syn::token::Comma>,
-) -> TokenStream {
-    if !object {
-        return quote!();
-    }
-    let _ = name;
-    let keys: Vec<_> = fields
-        .iter()
-        .filter(|field| {
-            let field_meta = must_meta(&field.attrs);
-            field_meta.key && !field_meta.wire
-        })
-        .collect();
-    if keys.is_empty() {
-        return quote! {
-            pub async fn resolve_entity(_call: &#EXEC::FieldCall) -> Result<Self, #EXEC::ExecError> {
-                Ok(Self::default())
-            }
-        };
-    }
-    let parent = quote! {
-        let #EXEC::Parent::Entity { id, .. } = call.parent() else {
-            return Err(#EXEC::ExecError::new(#EXEC::ErrorCode::BadSelection, "unknown field"));
-        };
-    };
-    if keys.len() == 1 {
-        let field = keys[0];
-        let ident = field.ident.as_ref().unwrap();
-        let field_meta = must_meta(&field.attrs);
-        let schema = schema_name(&ident.to_string(), &field_meta);
-        let kind = ty::last_ident(&field.ty);
-        let decode = key_decode(&schema, &kind, quote!(id));
-        return quote! {
-            pub async fn resolve_entity(call: &#EXEC::FieldCall) -> Result<Self, #EXEC::ExecError> {
-                let ctx = call.ctx();
-                #parent
-                let #ident = #decode;
-                Self::resolve(&ctx, #ident).await
-            }
-        };
-    }
-    let decodes = keys.iter().map(|field| {
-        let ident = field.ident.as_ref().unwrap();
-        let field_meta = must_meta(&field.attrs);
-        let schema = schema_name(&ident.to_string(), &field_meta);
-        let kind = ty::last_ident(&field.ty);
-        let decode = key_decode(&schema, &kind, quote!(value));
-        quote! {
-            let #ident = {
-                let value = entries.iter().find(|(key, _)| key == #schema).map(|(_, value)| value).ok_or_else(|| #EXEC::ExecError::new(#EXEC::ErrorCode::BadRequest, #schema))?;
-                #decode
-            };
-        }
-    });
-    let idents = keys.iter().map(|field| field.ident.as_ref().unwrap());
-    quote! {
-        pub async fn resolve_entity(call: &#EXEC::FieldCall) -> Result<Self, #EXEC::ExecError> {
-            let ctx = call.ctx();
-            #parent
-            let entries = id.as_map().ok_or_else(|| #EXEC::ExecError::new(#EXEC::ErrorCode::BadRequest, "key"))?;
-            #(#decodes)*
-            Self::resolve(&ctx, #(#idents),*).await
-        }
-    }
-}
-
-fn default_fields(
-    fields: &syn::punctuated::Punctuated<syn::Field, syn::token::Comma>,
-) -> Vec<TokenStream> {
-    fields
-        .iter()
-        .map(|field| {
-            let ident = field.ident.as_ref().unwrap();
-            quote!(#ident: Default::default())
+            Ok(Member {
+                schema: field_meta
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| camel(&ident.to_string())),
+                ident,
+                ty: field.ty.clone(),
+                annotations,
+                key: field_meta.key,
+                skip: field_meta.skip,
+            })
         })
         .collect()
 }
 
-fn register_type(name: &Ident, body: &str) -> TokenStream {
-    let static_name = format_ident!("GROWL_REG_TYPE_{}", shout(name.to_string().as_str()));
-    quote! {
-        #[#EXEC::linkme::distributed_slice(#EXEC::TYPES)]
-        #[linkme(crate = #EXEC::linkme)]
-        static #static_name: #EXEC::TypeReg = #EXEC::TypeReg { schema: #body };
-    }
+/// `ident: <decoded>` for every field. A skipped field is not on the wire and takes its default.
+fn inits(members: &[Member], decode: &TokenStream, source: &TokenStream) -> Vec<TokenStream> {
+    members
+        .iter()
+        .map(|member| {
+            let ident = &member.ident;
+            if member.skip {
+                return quote!(#ident: ::core::default::Default::default());
+            }
+            let schema = &member.schema;
+            quote!(#ident: #decode(#source, #schema)?)
+        })
+        .collect()
 }
 
-fn shout(name: &str) -> String {
-    let mut out = String::new();
-    for (index, ch) in name.chars().enumerate() {
-        if ch.is_ascii_uppercase() && index > 0 {
-            out.push('_');
-        }
-        out.extend(ch.to_uppercase());
-    }
-    out
+/// Statements that append `  name: type @annotations\n` per member to `out`.
+fn member_lines(members: &[Member]) -> Vec<TokenStream> {
+    let exec = runtime::exec();
+    members
+        .iter()
+        .filter(|member| !member.skip)
+        .map(|member| {
+            let ty = &member.ty;
+            let head = format!("  {}: ", member.schema);
+            let tail = format!("{}\n", member.annotations);
+            quote! {
+                out.push_str(#head);
+                out.push_str(&<#ty as #exec::SchemaType>::schema_type());
+                out.push_str(#tail);
+            }
+        })
+        .collect()
 }
 
-fn fill_field(schema: &str, ident: &Ident, ty: &syn::Type) -> TokenStream {
-    let output = output_expr(quote!(&self.#ident), ty);
-    quote!((#schema.into(), #output))
-}
-
-fn output_expr(expr: TokenStream, ty: &syn::Type) -> TokenStream {
-    let ident = ty::last_ident(ty);
-    if ident == "Option" {
-        let inner = ty::angle_inner(ty).expect("Option");
-        let some = output_expr(quote!(value), inner);
-        return quote!(match #expr { Some(value) => #some, None => #EXEC::Output::Null });
-    }
-    if ident == "Vec" && ty::angle_inner(ty).is_some_and(|inner| ty::last_ident(inner) != "u8") {
-        let inner = ty::angle_inner(ty).expect("Vec");
-        let item = output_expr(quote!(item), inner);
-        return quote!(#EXEC::Output::List((#expr).iter().map(|item| #item).collect()));
-    }
-    if ty::is_scalar(ty) {
-        return quote!(#EXEC::Output::Scalar(#EXEC::ToWire::to_wire(#expr)));
-    }
-    quote!(#EXEC::Fill::fill(#expr))
-}
-
-fn decode_field(schema: &str, ident: &Ident, ty: &syn::Type) -> TokenStream {
-    let decoded = decode_expr(schema, ty);
-    quote!(#ident: #decoded)
-}
-
-fn decode_expr(schema: &str, ty: &syn::Type) -> TokenStream {
-    let ident = ty::last_ident(ty);
-    if ident == "Option" {
-        let inner = ty::angle_inner(ty).expect("Option");
-        if ty::last_ident(inner) == "Vec" {
-            let item = ty::angle_inner(inner).expect("Vec").clone();
-            return quote! {
-                match entries.iter().find(|(key, _)| key == #schema).map(|(_, value)| value) {
-                    None | Some(#WIRE::WireValue::Null) => None,
-                    Some(#WIRE::WireValue::Array(items)) => Some(
-                        items.iter().map(<#item as #EXEC::FromWire>::from_wire).collect::<Result<Vec<_>, _>>()?,
-                    ),
-                    Some(_) => return Err(()),
-                }
-            };
-        }
-        let inner_ty = inner.clone();
+fn unit(name: &Ident, schema: &str, object: bool) -> TokenStream {
+    let exec = runtime::exec();
+    let wire = runtime::wire();
+    if !object {
+        let text = format!("struct {schema} {{\n}}\n");
+        let register = registration(name, quote!(Struct));
         return quote! {
-            match entries.iter().find(|(key, _)| key == #schema).map(|(_, value)| value) {
-                None | Some(#WIRE::WireValue::Null) => None,
-                Some(value) => Some(<#inner_ty as #EXEC::FromWire>::from_wire(value)?),
+            impl #exec::Fill for #name {
+                fn fill(&self) -> #exec::Output {
+                    #exec::Output::Struct(::std::vec::Vec::new())
+                }
             }
+
+            impl #exec::FromWire for #name {
+                fn from_wire(_value: &#wire::Value) -> ::core::result::Result<Self, #exec::Mismatch> {
+                    ::core::result::Result::Ok(Self)
+                }
+            }
+
+            impl #exec::FromOutput for #name {
+                fn from_output(_output: &#exec::Output) -> ::core::result::Result<Self, #exec::Mismatch> {
+                    ::core::result::Result::Ok(Self)
+                }
+            }
+
+            fn schema() -> ::std::string::String {
+                ::std::string::String::from(#text)
+            }
+
+            #register
         };
     }
-    if ident == "Vec" && ty::angle_inner(ty).is_some_and(|inner| ty::last_ident(inner) != "u8") {
-        let inner = ty::angle_inner(ty).expect("Vec").clone();
-        return quote! {{
-            let Some(#WIRE::WireValue::Array(items)) = entries
-                .iter()
-                .find(|(key, _)| key == #schema)
-                .map(|(_, value)| value)
-            else {
-                return Err(());
-            };
-            items
-                .iter()
-                .map(<#inner as #EXEC::FromWire>::from_wire)
-                .collect::<Result<Vec<_>, _>>()?
-        }};
-    }
-    let ty = ty.clone();
-    quote! {{
-        let Some(value) = entries.iter().find(|(key, _)| key == #schema).map(|(_, value)| value) else {
-            return Err(());
-        };
-        <#ty as #EXEC::FromWire>::from_wire(value)?
-    }}
-}
-
-fn enum_tokens(
-    name: &Ident,
-    variants: &syn::punctuated::Punctuated<syn::Variant, syn::token::Comma>,
-) -> TokenStream {
-    let mut members = String::new();
-    let mut fill_arms = Vec::new();
-    let mut as_str = Vec::new();
-    let mut parse = Vec::new();
-    let mut decode = Vec::new();
-    let data = variants.iter().any(|variant| !variant.fields.is_empty());
-    for variant in variants {
-        let ident = &variant.ident;
-        let field_meta = must_meta(&variant.attrs);
-        let tag = field_meta.name.clone().unwrap_or_else(|| ident.to_string());
-        if variant.fields.is_empty() {
-            members.push_str(&format!("  {tag}\n"));
-            as_str.push(quote!(Self::#ident => #tag));
-            parse.push(quote!(#tag => Some(Self::#ident)));
-            if data {
-                fill_arms.push(quote! {
-                    Self::#ident => #EXEC::Output::Enum {
-                        tag: #tag.into(),
-                        body: vec![],
-                    }
-                });
-                decode.push(quote! {
-                    #tag => {
-                        if !matches!(entries[0].1, #WIRE::WireValue::Null) {
-                            return Err(());
-                        }
-                        Ok(Self::#ident)
-                    }
-                });
-            } else {
-                fill_arms.push(
-                    quote!(Self::#ident => #EXEC::Output::Scalar(#WIRE::WireValue::Text(#tag.into()))),
-                );
-            }
-            continue;
-        }
-        let Fields::Named(named) = &variant.fields else {
-            return syn::Error::new(Span::call_site(), "enum fields must be named")
-                .to_compile_error();
-        };
-        let mut field_text = String::new();
-        let mut binds = Vec::new();
-        let mut decoded = Vec::new();
-        let mut body = Vec::new();
-        for (index, field) in named.named.iter().enumerate() {
-            let field_ident = field.ident.as_ref().expect("named");
-            let schema = schema_name(&field_ident.to_string(), &must_meta(&field.attrs));
-            if index > 0 {
-                field_text.push_str(", ");
-            }
-            field_text.push_str(&format!("{schema}: {}", schema_ty(&field.ty)));
-            binds.push(field_ident.clone());
-            decoded.push(decode_field(&schema, field_ident, &field.ty));
-            let output = output_expr(quote!(#field_ident), &field.ty);
-            body.push(quote!((#schema.into(), #output)));
-        }
-        members.push_str(&format!("  {tag} {{ {field_text} }}\n"));
-        fill_arms.push(quote! {
-            Self::#ident { #(#binds),* } => #EXEC::Output::Enum {
-                tag: #tag.into(),
-                body: vec![#(#body),*],
-            }
-        });
-        decode.push(quote! {
-            #tag => {
-                let Some(fields) = entries[0].1.as_map() else { return Err(()); };
-                let entries = fields;
-                Ok(Self::#ident { #(#decoded),* })
-            }
-        });
-    }
-    let body = format!("enum {name} {{\n{members}}}\n");
-    let unit = if data {
-        quote!()
-    } else {
-        quote! {
-            impl #name {
-                pub fn as_str(self) -> &'static str {
-                    match self { #(#as_str,)* }
-                }
-
-                pub fn parse(raw: &str) -> Option<Self> {
-                    match raw {
-                        #(#parse,)*
-                        _ => None,
-                    }
-                }
-            }
-
-            impl #EXEC::ToWire for #name {
-                fn to_wire(&self) -> #WIRE::WireValue {
-                    #WIRE::WireValue::Text(self.as_str().into())
-                }
-            }
-
-            impl #EXEC::FromWire for #name {
-                fn from_wire(value: &#WIRE::WireValue) -> Result<Self, ()> {
-                    value.as_text().and_then(Self::parse).ok_or(())
-                }
-            }
-        }
-    };
-    let data_decode = if data {
-        quote! {
-            impl #EXEC::FromWire for #name {
-                fn from_wire(value: &#WIRE::WireValue) -> Result<Self, ()> {
-                    let Some(entries) = value.as_map() else { return Err(()); };
-                    if entries.len() != 1 { return Err(()); }
-                    match entries[0].0.as_str() {
-                        #(#decode,)*
-                        _ => Err(()),
-                    }
-                }
-            }
-        }
-    } else {
-        quote!()
-    };
-    let default_enum = enum_default(name, variants);
-    let register = register_type(name, &body);
+    let register = registration(name, object_kind("Unit"));
     quote! {
-        impl #name {
-            pub const GROWL_TYPE: &'static str = #body;
-        }
-
-        impl #EXEC::Fill for #name {
-            fn fill(&self) -> #EXEC::Output {
-                match self { #(#fill_arms,)* }
+        impl #exec::Fill for #name {
+            fn fill(&self) -> #exec::Output {
+                #exec::Output::Scope
             }
         }
 
-        #default_enum
-        #unit
-        #data_decode
+        impl #exec::FromWire for #name {
+            fn from_wire(_value: &#wire::Value) -> ::core::result::Result<Self, #exec::Mismatch> {
+                ::core::result::Result::Ok(Self)
+            }
+        }
+
+        impl #exec::FromOutput for #name {
+            fn from_output(_output: &#exec::Output) -> ::core::result::Result<Self, #exec::Mismatch> {
+                ::core::result::Result::Ok(Self)
+            }
+        }
+
+        impl #exec::macros::Receiver for #name {
+            type Key = ();
+
+            fn receiver(
+                _call: &#exec::FieldCall,
+            ) -> ::core::result::Result<::core::option::Option<Self>, #exec::Error> {
+                ::core::result::Result::Ok(::core::option::Option::Some(Self))
+            }
+
+            fn key(_call: &#exec::FieldCall) -> ::core::result::Result<(), #exec::Error> {
+                ::core::result::Result::Ok(())
+            }
+        }
+
+        fn schema() -> ::std::string::String {
+            ::std::string::String::new()
+        }
+
         #register
     }
 }
 
-fn enum_default(
+fn record(
     name: &Ident,
-    variants: &syn::punctuated::Punctuated<syn::Variant, syn::token::Comma>,
-) -> TokenStream {
-    let Some(first) = variants.first() else {
-        return quote!();
-    };
-    let ident = &first.ident;
-    let value = match &first.fields {
-        Fields::Unit => quote!(Self::#ident),
-        Fields::Named(named) => {
-            let fields = named.named.iter().map(|field| {
-                let field_ident = field.ident.as_ref().unwrap();
-                quote!(#field_ident: Default::default())
-            });
-            quote!(Self::#ident { #(#fields),* })
-        }
-        Fields::Unnamed(_) => quote!(Self::#ident(Default::default())),
-    };
-    quote! {
-        impl Default for #name {
-            fn default() -> Self {
-                #value
+    schema: &str,
+    object: bool,
+    fields: &FieldsNamed,
+) -> syn::Result<TokenStream> {
+    let exec = runtime::exec();
+    let wire = runtime::wire();
+    let members = members(fields)?;
+    let lines = member_lines(&members);
+    let from_wire = inits(
+        &members,
+        &quote!(#exec::macros::wire_member),
+        &quote!(entries),
+    );
+    let shown = members
+        .iter()
+        .filter(|member| !member.skip)
+        .collect::<Vec<_>>();
+    let names = shown
+        .iter()
+        .map(|member| &member.schema)
+        .collect::<Vec<_>>();
+    let idents = shown.iter().map(|member| &member.ident).collect::<Vec<_>>();
+    let decode_wire = quote! {
+        impl #exec::FromWire for #name {
+            #[allow(unused_variables)]
+            fn from_wire(value: &#wire::Value) -> ::core::result::Result<Self, #exec::Mismatch> {
+                match value {
+                    #wire::Value::Map(entries) => ::core::result::Result::Ok(Self { #(#from_wire),* }),
+                    _ => ::core::result::Result::Err(#exec::Mismatch),
+                }
             }
         }
+    };
+    if !object {
+        if let Some(member) = members.iter().find(|member| member.key) {
+            return Err(syn::Error::new_spanned(
+                &member.ident,
+                "#[growl(key)] is for objects. Add #[growl(object)] to the struct",
+            ));
+        }
+        let head = format!("struct {schema} {{\n");
+        let register = registration(name, quote!(Struct));
+        return Ok(quote! {
+            impl #exec::Fill for #name {
+                fn fill(&self) -> #exec::Output {
+                    #exec::Output::Struct(::std::vec![
+                        #((
+                            ::std::string::String::from(#names),
+                            #exec::Fill::fill(&self.#idents).into_wire(),
+                        )),*
+                    ])
+                }
+            }
+
+            #decode_wire
+
+            impl #exec::FromOutput for #name {
+                #[allow(unused_variables)]
+                fn from_output(output: &#exec::Output) -> ::core::result::Result<Self, #exec::Mismatch> {
+                    match output {
+                        #exec::Output::Struct(entries)
+                        | #exec::Output::Scalar(#wire::Value::Map(entries)) => {
+                            ::core::result::Result::Ok(Self { #(#from_wire),* })
+                        }
+                        _ => ::core::result::Result::Err(#exec::Mismatch),
+                    }
+                }
+            }
+
+            fn schema() -> ::std::string::String {
+                let mut out = ::std::string::String::from(#head);
+                #(#lines)*
+                out.push_str("}\n");
+                out
+            }
+
+            #register
+        });
     }
+    let from_output = inits(
+        &members,
+        &quote!(#exec::macros::output_member),
+        &quote!(filled),
+    );
+    let keys = members
+        .iter()
+        .filter(|member| member.key)
+        .collect::<Vec<_>>();
+    let key_types = keys.iter().map(|member| &member.ty).collect::<Vec<_>>();
+    let key_names = keys.iter().map(|member| &member.schema).collect::<Vec<_>>();
+    let key_idents = keys.iter().map(|member| &member.ident).collect::<Vec<_>>();
+    let key_value = match key_idents.as_slice() {
+        [] => quote!(::core::option::Option::None),
+        [one] => quote! {
+            ::core::option::Option::Some(#exec::Fill::fill(&self.#one).into_wire())
+        },
+        _ => quote! {
+            ::core::option::Option::Some(#wire::Value::Map(::std::vec![
+                #((
+                    ::std::string::String::from(#key_names),
+                    #exec::Fill::fill(&self.#key_idents).into_wire(),
+                )),*
+            ]))
+        },
+    };
+    let bad = quote!(#exec::Error::new(#exec::ErrorCode::Internal, "parent key"));
+    let key = match key_types.as_slice() {
+        [] => quote!(::core::result::Result::Ok(())),
+        [one] => quote! {
+            let ::core::option::Option::Some(key) = call.ctx().parent_key() else {
+                return ::core::result::Result::Err(#bad);
+            };
+            ::core::result::Result::Ok((
+                <#one as #exec::FromWire>::from_wire(key).map_err(|_| #bad)?,
+            ))
+        },
+        _ => quote! {
+            let ::core::option::Option::Some(#wire::Value::Map(entries)) = call.ctx().parent_key() else {
+                return ::core::result::Result::Err(#bad);
+            };
+            ::core::result::Result::Ok((
+                #(#exec::macros::wire_member::<#key_types>(entries, #key_names).map_err(|_| #bad)?,)*
+            ))
+        },
+    };
+    let register = registration(
+        name,
+        object_kind(if keys.is_empty() { "Keyless" } else { "Keyed" }),
+    );
+    Ok(quote! {
+        impl #exec::Fill for #name {
+            fn fill(&self) -> #exec::Output {
+                #exec::Output::Object {
+                    key: #key_value,
+                    filled: ::std::vec![
+                        #((::std::string::String::from(#names), #exec::Fill::fill(&self.#idents))),*
+                    ],
+                }
+            }
+        }
+
+        #decode_wire
+
+        impl #exec::FromOutput for #name {
+            #[allow(unused_variables)]
+            fn from_output(output: &#exec::Output) -> ::core::result::Result<Self, #exec::Mismatch> {
+                match output {
+                    #exec::Output::Object { filled, .. } => {
+                        ::core::result::Result::Ok(Self { #(#from_output),* })
+                    }
+                    _ => ::core::result::Result::Err(#exec::Mismatch),
+                }
+            }
+        }
+
+        impl #exec::macros::Receiver for #name {
+            type Key = (#(#key_types,)*);
+
+            fn receiver(
+                call: &#exec::FieldCall,
+            ) -> ::core::result::Result<::core::option::Option<Self>, #exec::Error> {
+                ::core::result::Result::Ok(call.record().and_then(|record| {
+                    <Self as #exec::FromOutput>::from_output(record).ok()
+                }))
+            }
+
+            #[allow(unused_variables)]
+            fn key(call: &#exec::FieldCall) -> ::core::result::Result<Self::Key, #exec::Error> {
+                #key
+            }
+        }
+
+        fn schema() -> ::std::string::String {
+            let mut out = ::std::string::String::new();
+            #(#lines)*
+            out
+        }
+
+        #register
+    })
+}
+
+fn scalar(name: &Ident, schema: &str, inner: &Type) -> TokenStream {
+    let exec = runtime::exec();
+    let wire = runtime::wire();
+    let head = format!("scalar {schema} = ");
+    let register = registration(name, quote!(Scalar));
+    quote! {
+        impl #exec::ToWire for #name {
+            fn to_wire(&self) -> #wire::Value {
+                #exec::ToWire::to_wire(&self.0)
+            }
+        }
+
+        impl #exec::Fill for #name {
+            fn fill(&self) -> #exec::Output {
+                #exec::Output::Scalar(#exec::ToWire::to_wire(&self.0))
+            }
+        }
+
+        impl #exec::FromWire for #name {
+            fn from_wire(value: &#wire::Value) -> ::core::result::Result<Self, #exec::Mismatch> {
+                <#inner as #exec::FromWire>::from_wire(value).map(Self)
+            }
+        }
+
+        impl #exec::FromOutput for #name {
+            fn from_output(output: &#exec::Output) -> ::core::result::Result<Self, #exec::Mismatch> {
+                match output {
+                    #exec::Output::Scalar(value) => <Self as #exec::FromWire>::from_wire(value),
+                    _ => ::core::result::Result::Err(#exec::Mismatch),
+                }
+            }
+        }
+
+        fn schema() -> ::std::string::String {
+            let mut out = ::std::string::String::from(#head);
+            out.push_str(&<#inner as #exec::SchemaType>::schema_type());
+            out.push('\n');
+            out
+        }
+
+        #register
+    }
+}
+
+fn enumeration(name: &Ident, schema: &str, data: &DataEnum) -> syn::Result<TokenStream> {
+    let exec = runtime::exec();
+    let wire = runtime::wire();
+    struct Case {
+        ident: Ident,
+        tag: String,
+        members: Option<Vec<Member>>,
+    }
+    let mut cases = Vec::new();
+    for variant in &data.variants {
+        let variant_meta = meta(&variant.attrs, Place::Variant)?;
+        let members = match &variant.fields {
+            Fields::Unit => None,
+            Fields::Named(fields) => Some(members(fields)?),
+            Fields::Unnamed(fields) => {
+                return Err(syn::Error::new_spanned(
+                    fields,
+                    "an enum variant has named fields or none",
+                ));
+            }
+        };
+        if let Some(member) = members.iter().flatten().find(|member| member.key) {
+            return Err(syn::Error::new_spanned(
+                &member.ident,
+                "#[growl(key)] is for the fields of an object",
+            ));
+        }
+        cases.push(Case {
+            tag: variant_meta
+                .name
+                .clone()
+                .unwrap_or_else(|| variant.ident.to_string()),
+            ident: variant.ident.clone(),
+            members,
+        });
+    }
+    if cases.is_empty() {
+        return Err(syn::Error::new_spanned(name, "an enum needs a variant"));
+    }
+    let register = registration(name, quote!(Enum));
+    let idents = cases.iter().map(|case| &case.ident).collect::<Vec<_>>();
+    let tags = cases.iter().map(|case| &case.tag).collect::<Vec<_>>();
+    if cases.iter().all(|case| case.members.is_none()) {
+        let mut text = format!("enum {schema} {{\n");
+        for case in &cases {
+            text.push_str(&format!("  {}\n", case.tag));
+        }
+        text.push_str("}\n");
+        return Ok(quote! {
+            impl #exec::ToWire for #name {
+                fn to_wire(&self) -> #wire::Value {
+                    #wire::Value::Text(::std::string::String::from(match self {
+                        #(Self::#idents => #tags,)*
+                    }))
+                }
+            }
+
+            impl #exec::Fill for #name {
+                fn fill(&self) -> #exec::Output {
+                    #exec::Output::Scalar(#exec::ToWire::to_wire(self))
+                }
+            }
+
+            impl #exec::FromWire for #name {
+                fn from_wire(value: &#wire::Value) -> ::core::result::Result<Self, #exec::Mismatch> {
+                    match value {
+                        #wire::Value::Text(tag) => match tag.as_str() {
+                            #(#tags => ::core::result::Result::Ok(Self::#idents),)*
+                            _ => ::core::result::Result::Err(#exec::Mismatch),
+                        },
+                        _ => ::core::result::Result::Err(#exec::Mismatch),
+                    }
+                }
+            }
+
+            impl #exec::FromOutput for #name {
+                fn from_output(output: &#exec::Output) -> ::core::result::Result<Self, #exec::Mismatch> {
+                    match output {
+                        #exec::Output::Scalar(value) => <Self as #exec::FromWire>::from_wire(value),
+                        _ => ::core::result::Result::Err(#exec::Mismatch),
+                    }
+                }
+            }
+
+            fn schema() -> ::std::string::String {
+                ::std::string::String::from(#text)
+            }
+
+            #register
+        });
+    }
+    let mut fill = Vec::new();
+    let mut from_wire = Vec::new();
+    let mut from_output = Vec::new();
+    let mut lines = Vec::new();
+    for case in &cases {
+        let ident = &case.ident;
+        let tag = &case.tag;
+        let Some(members) = &case.members else {
+            let line = format!("  {tag}\n");
+            lines.push(quote!(out.push_str(#line);));
+            fill.push(quote! {
+                Self::#ident => #exec::Output::Enum {
+                    tag: ::std::string::String::from(#tag),
+                    body: ::std::vec::Vec::new(),
+                }
+            });
+            from_wire.push(quote! {
+                (#tag, #wire::Value::Null) => ::core::result::Result::Ok(Self::#ident)
+            });
+            from_output.push(quote!(#tag => ::core::result::Result::Ok(Self::#ident)));
+            continue;
+        };
+        let shown = members
+            .iter()
+            .filter(|member| !member.skip)
+            .collect::<Vec<_>>();
+        let names = shown
+            .iter()
+            .map(|member| &member.schema)
+            .collect::<Vec<_>>();
+        let binds = shown.iter().map(|member| &member.ident).collect::<Vec<_>>();
+        fill.push(quote! {
+            Self::#ident { #(#binds,)* .. } => #exec::Output::Enum {
+                tag: ::std::string::String::from(#tag),
+                body: ::std::vec![
+                    #((::std::string::String::from(#names), #exec::Fill::fill(#binds))),*
+                ],
+            }
+        });
+        let wire_inits = inits(
+            members,
+            &quote!(#exec::macros::wire_member),
+            &quote!(entries),
+        );
+        from_wire.push(quote! {
+            (#tag, #wire::Value::Map(entries)) => {
+                ::core::result::Result::Ok(Self::#ident { #(#wire_inits),* })
+            }
+        });
+        let output_inits = inits(
+            members,
+            &quote!(#exec::macros::output_member),
+            &quote!(body),
+        );
+        from_output.push(quote! {
+            #tag => ::core::result::Result::Ok(Self::#ident { #(#output_inits),* })
+        });
+        let open = format!("  {tag} {{ ");
+        lines.push(quote!(out.push_str(#open);));
+        for (index, member) in shown.iter().enumerate() {
+            let ty = &member.ty;
+            let head = format!("{}{}: ", if index > 0 { ", " } else { "" }, member.schema);
+            let tail = &member.annotations;
+            lines.push(quote! {
+                out.push_str(#head);
+                out.push_str(&<#ty as #exec::SchemaType>::schema_type());
+                out.push_str(#tail);
+            });
+        }
+        lines.push(quote!(out.push_str(" }\n");));
+    }
+    let head = format!("enum {schema} {{\n");
+    Ok(quote! {
+        impl #exec::Fill for #name {
+            fn fill(&self) -> #exec::Output {
+                match self {
+                    #(#fill,)*
+                }
+            }
+        }
+
+        impl #exec::FromWire for #name {
+            #[allow(unused_variables)]
+            fn from_wire(value: &#wire::Value) -> ::core::result::Result<Self, #exec::Mismatch> {
+                let #wire::Value::Map(outer) = value else {
+                    return ::core::result::Result::Err(#exec::Mismatch);
+                };
+                let [(tag, body)] = outer.as_slice() else {
+                    return ::core::result::Result::Err(#exec::Mismatch);
+                };
+                match (tag.as_str(), body) {
+                    #(#from_wire,)*
+                    _ => ::core::result::Result::Err(#exec::Mismatch),
+                }
+            }
+        }
+
+        impl #exec::FromOutput for #name {
+            #[allow(unused_variables)]
+            fn from_output(output: &#exec::Output) -> ::core::result::Result<Self, #exec::Mismatch> {
+                match output {
+                    #exec::Output::Enum { tag, body } => match tag.as_str() {
+                        #(#from_output,)*
+                        _ => ::core::result::Result::Err(#exec::Mismatch),
+                    },
+                    #exec::Output::Scalar(value) => <Self as #exec::FromWire>::from_wire(value),
+                    _ => ::core::result::Result::Err(#exec::Mismatch),
+                }
+            }
+        }
+
+        fn schema() -> ::std::string::String {
+            let mut out = ::std::string::String::from(#head);
+            #(#lines)*
+            out.push_str("}\n");
+            out
+        }
+
+        #register
+    })
 }

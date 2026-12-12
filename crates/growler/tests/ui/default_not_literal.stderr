@@ -1,0 +1,5 @@
+error: a default must be a literal: an integer, a float, a bool, or a string
+  --> tests/ui/default_not_literal.rs:11:44
+   |
+11 |     async fn rows(&self, #[growl(default = PAGE)] limit: i64) -> i64 {
+   |                                            ^^^^

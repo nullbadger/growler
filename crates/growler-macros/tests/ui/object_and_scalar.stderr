@@ -1,0 +1,5 @@
+error: a scalar is a value, not an object: `object` and `scalar` do not go together
+ --> tests/ui/object_and_scalar.rs:5:1
+  |
+5 | #[growl(scalar)]
+  | ^^^^^^^^^^^^^^^^

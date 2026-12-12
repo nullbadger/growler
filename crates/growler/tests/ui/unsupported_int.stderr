@@ -1,0 +1,59 @@
+error[E0277]: `u64` cannot be sent as a Growler value
+ --> tests/ui/unsupported_int.rs:3:10
+  |
+3 | #[derive(GrowlType)]
+  |          ^^^^^^^^^ the trait `Fill` is not implemented for `u64`
+  |
+  = note: use bool, i64, f64, String, Vec<u8>, growler::exec::Timestamp, Option<T>, Vec<T>, or a type that derives `GrowlType`
+  = help: the following other types implement trait `Fill`:
+            f32
+            f64
+            i16
+            i32
+            i64
+            i8
+            u16
+            u32
+  = note: this error originates in the derive macro `GrowlType` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `u64` cannot be read from a Growler value
+ --> tests/ui/unsupported_int.rs:3:10
+  |
+3 | #[derive(GrowlType)]
+  |          ^^^^^^^^^ the trait `FromWire` is not implemented for `u64`
+  |
+  = note: use bool, i64, f64, String, Vec<u8>, growler::exec::Timestamp, Option<T>, Vec<T>, or a type that derives `GrowlType`
+  = help: the following other types implement trait `FromWire`:
+            f32
+            f64
+            i16
+            i32
+            i64
+            i8
+            u16
+            u32
+note: required by a bound in `wire_member`
+ --> src/exec/fill.rs
+  |
+  | pub fn wire_member<T: FromWire>(entries: &[(String, Value)], name: &str) -> Result<T, Mismatch> {
+  |                       ^^^^^^^^ required by this bound in `wire_member`
+  = note: this error originates in the derive macro `GrowlType` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `u64` has no Growler schema type
+ --> tests/ui/unsupported_int.rs:5:12
+  |
+5 |     total: u64,
+  |            ^^^ not a Growler type
+  |
+  = help: the trait `SchemaType` is not implemented for `u64`
+  = note: use bool, i64, f64, String, Vec<u8>, growler::exec::Timestamp, Option<T>, Vec<T>, or a type that derives `GrowlType`
+  = note: u8, u64, usize and isize are not accepted: a schema `int` is an i64
+  = help: the following other types implement trait `SchemaType`:
+            f32
+            f64
+            i16
+            i32
+            i64
+            i8
+            u16
+            u32

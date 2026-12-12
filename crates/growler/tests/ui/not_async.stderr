@@ -1,0 +1,5 @@
+error: a growler method is an `async fn`. Add `async`, or mark a helper with #[growl(skip)]
+ --> tests/ui/not_async.rs:9:5
+  |
+9 |     fn ping(&self) -> bool {
+  |     ^^
